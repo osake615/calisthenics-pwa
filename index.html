@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow, noarchive" />
+  <meta name="theme-color" content="#0b0d10" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="徒手增肌" />
+  <meta name="format-detection" content="telephone=no" />
+  <title>8 週徒手增肌訓練紀錄</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- 休息結束全螢幕呼吸綠光閃爍提醒層 -->
+  <div id="restFlashOverlay" class="rest-flash-overlay hidden" aria-hidden="true"></div>
+
+  <!-- 頂部固定導覽與即時狀態列（適配 iPhone 動態島 / 瀏海 safe-area） -->
+  <header class="app-header">
+    <div class="header-top-row">
+      <div class="brand-group">
+        <span class="brand-dot"></span>
+        <h1 class="app-title">徒手增肌 A</h1>
+        <span id="workoutStopwatchChip" class="stopwatch-chip hidden" title="本次訓練總耗時">⏱ 00:00</span>
+      </div>
+      <div class="header-actions">
+        <button type="button" id="btnToggleSound" class="icon-pill-btn" aria-label="切換提示音">🔊</button>
+        <button type="button" id="btnSyncBadge" class="sync-pill" data-state="local">
+          <span class="sync-dot"></span>
+          <span id="syncBadgeText">本機離線模式</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 課次快速切換器（僅於「今日訓練」分頁顯示） -->
+    <div id="sessionNavBar" class="session-nav-bar">
+      <button type="button" id="btnPrevSession" class="nav-arrow-btn" aria-label="上一堂課">‹</button>
+      <div class="session-title-box" id="btnJumpNextPending" title="點擊跳回下一堂待練課次">
+        <div id="sessionMainTitle" class="session-main-title">第 1 週・第 1 次</div>
+        <div id="sessionSubTitle" class="session-sub-title">載入課表中…</div>
+      </div>
+      <button type="button" id="btnNextSession" class="nav-arrow-btn" aria-label="下一堂課">›</button>
+    </div>
+  </header>
+
+  <!-- 懸浮 3-1-1 / 4秒慢放 節奏輔助器面板 -->
+  <section id="tempoFloatingPanel" class="tempo-floating-panel hidden" aria-live="polite">
+    <div class="tempo-panel-inner">
+      <div class="tempo-visual-track">
+        <div id="tempoVisualFill" class="tempo-visual-fill"></div>
+      </div>
+      <div class="tempo-info">
+        <div class="tempo-phase-row">
+          <span id="tempoPhaseLabel" class="tempo-phase-label">離心下放 (3s)</span>
+          <span id="tempoRepCounter" class="tempo-rep-counter">已跟拍 0 下</span>
+        </div>
+        <div id="tempoSubLabel" class="tempo-sub-label">吸氣慢放・控制張力</div>
+      </div>
+      <div id="tempoBigCount" class="tempo-big-count">3</div>
+      <button type="button" id="btnStopTempo" class="tempo-stop-btn" aria-label="停止節奏器">✕</button>
+    </div>
+  </section>
+
+  <!-- 主內容捲動區 -->
+  <main id="appMain" class="app-main">
+    <!-- 分頁 1：今日訓練 -->
+    <section id="tab-workout" class="tab-page active"></section>
+
+    <!-- 分頁 2：進度趨勢 -->
+    <section id="tab-analytics" class="tab-page hidden"></section>
+
+    <!-- 分頁 3：課表與同步 -->
+    <section id="tab-program" class="tab-page hidden"></section>
+  </main>
+
+  <!-- 縮小版懸浮組間休息膠囊列（不擋畫面可自由滑動） -->
+  <div id="miniRestBar" class="mini-rest-bar hidden">
+    <button type="button" id="btnExpandRest" class="mini-rest-left">
+      <span class="mini-rest-ring-dot"></span>
+      <span id="miniRestTime" class="mini-rest-time">01:30</span>
+      <span id="miniRestLabel" class="mini-rest-label">組間休息</span>
+    </button>
+    <div class="mini-rest-actions">
+      <button type="button" data-rest-adj="-15" class="mini-adj-btn">-15s</button>
+      <button type="button" data-rest-adj="15" class="mini-adj-btn">+15s</button>
+      <button type="button" id="btnMiniSkipRest" class="mini-skip-btn">跳過</button>
+    </div>
+  </div>
+
+  <!-- 展開版組間休息倒數 ＋ 單組力竭感 (RIR) 快選抽屜 -->
+  <div id="restModalBackdrop" class="sheet-backdrop hidden">
+    <div class="bottom-sheet rest-sheet" role="dialog" aria-modal="true" aria-labelledby="restSheetTitle">
+      <div class="sheet-handle-bar"></div>
+      <div class="rest-sheet-header">
+        <div>
+          <div id="restSheetTitle" class="rest-sheet-title">組間休息倒數</div>
+          <div class="rest-sheet-sub">鎖屏或切換 App 回來會自動精準校準秒數</div>
+        </div>
+        <button type="button" id="btnMinimizeRest" class="ghost-pill-btn">縮小懸浮 ▾</button>
+      </div>
+
+      <div class="rest-clock-wrap">
+        <div class="rest-ring-box">
+          <svg viewBox="0 0 232 232" class="rest-ring-svg" aria-hidden="true">
+            <defs>
+              <linearGradient id="restRingGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#a3e635" />
+                <stop offset="100%" stop-color="#38bdf8" />
+              </linearGradient>
+            </defs>
+            <circle class="rest-ring-track" cx="116" cy="116" r="104" />
+            <circle id="restRingProgress" class="rest-ring-progress" cx="116" cy="116" r="104"
+              stroke-dasharray="653.45" stroke-dashoffset="0" />
+          </svg>
+          <div class="rest-ring-center">
+            <div id="restClockDigits" class="rest-clock-digits">01:30</div>
+            <div class="rest-ring-caption">REST</div>
+          </div>
+        </div>
+        <div class="rest-progress-track">
+          <div id="restProgressFill" class="rest-progress-fill"></div>
+        </div>
+      </div>
+
+      <div class="rest-controls-row">
+        <button type="button" data-rest-adj="-15" class="rest-ctrl-btn">-15 秒</button>
+        <button type="button" data-rest-adj="15" class="rest-ctrl-btn">+15 秒</button>
+        <button type="button" id="btnSkipRestMain" class="rest-ctrl-btn primary-skip">跳過休息 ▶</button>
+      </div>
+
+      <!-- 單組力竭感快選列（依需求：按完成進入休息時順手點選該組感受） -->
+      <div id="restRirBox" class="rest-rir-box">
+        <div id="restRirPrompt" class="rest-rir-prompt">剛剛這一組做完感覺如何？（選填）</div>
+        <div id="restRirChips" class="rir-chip-row"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 動作收尾抽屜：身體感覺多選標籤 ＋ 完成狀態 ＋ 智慧備註 -->
+  <div id="finishDrawerBackdrop" class="sheet-backdrop hidden">
+    <div class="bottom-sheet finish-sheet" role="dialog" aria-modal="true">
+      <div class="sheet-handle-bar"></div>
+      <div id="finishDrawerContent"></div>
+    </div>
+  </div>
+
+  <!-- 通用彈窗（動作發力要領小抄 / 今日完訓戰報卡） -->
+  <div id="modalBackdrop" class="sheet-backdrop hidden">
+    <div class="bottom-sheet modal-sheet" role="dialog" aria-modal="true">
+      <div class="sheet-handle-bar"></div>
+      <div id="modalContent"></div>
+    </div>
+  </div>
+
+  <!-- 輕量提示吐司 (Toast) -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- 底部 iPhone 原生風格三欄導覽列 -->
+  <nav class="bottom-tab-bar" aria-label="主功能導覽">
+    <button type="button" class="tab-btn active" data-tab="workout">
+      <span class="tab-icon">💪</span>
+      <span class="tab-label">今日訓練</span>
+    </button>
+    <button type="button" class="tab-btn" data-tab="analytics">
+      <span class="tab-icon">📈</span>
+      <span class="tab-label">進度趨勢</span>
+    </button>
+    <button type="button" class="tab-btn" data-tab="program">
+      <span class="tab-icon">🔄</span>
+      <span class="tab-label">課表與同步</span>
+    </button>
+  </nav>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
