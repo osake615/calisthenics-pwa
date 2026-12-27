@@ -1,10 +1,15 @@
 /**
  * 離線優先資料儲存、待同步佇列（Sync Queue）與 Google Apps Script HTTPS POST 雙向同步引擎
  * 隱私原則：所有連線網址、通行密碼與訓練紀錄僅儲存於使用者本機 localStorage，原始碼零寫死。
+ *
+ * 防覆蓋保護機制：
+ * 1. 只允許將「當天日期（date === 今日）且使用者實際修改」的動作列排入雲端同步佇列，絕不批量重寫歷史已完成列。
+ * 2. 未勾選或跳過的組數嚴格保持 null（寫入試算表為空字串 ""），絕不自動填入目標次數。
+ * 3. 完成狀態嚴格依使用者實際選擇寫入，絕不因總次數 > 0 而強制改為「已完成」。
  */
 
-import { generateCleanTemplateRows, RIR_OPTIONS, FEELING_CHIPS } from './template-data.js';
-import { getRowKey, sumSets } from './overload-engine.js';
+import { generateCleanTemplateRows, RIR_OPTIONS, FEELING_CHIPS, sanitizeFeelings } from './template-data.js';
+import { getRowKey, sumSets, parseSheetDate } from './overload-engine.js';
 
 const STORAGE_KEYS = {
   ROWS: 'cali_pwa_v1_rows',
@@ -14,6 +19,51 @@ const STORAGE_KEYS = {
   OVERVIEW: 'cali_pwa_v1_overview_meta',
   WARMUP: 'cali_pwa_v1_warmup_done'
 };
+
+/**
+ * 取得本機今日的試算表日期字串 (YYYY/MM/DD)
+ */
+export function getTodaySheetDateStr(now = new Date()) {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}/${m}/${d}`;
+}
+
+/**
+ * 統一格式化日期為 YYYY/MM/DD 以便精準比對
+ */
+export function normalizeDateStr(dateStr) {
+  const d = parseSheetDate(dateStr);
+  if (!d) return String(dateStr || '').trim();
+  return getTodaySheetDateStr(d);
+}
+
+/**
+ * 判斷某列是否屬於「過去日期的歷史紀錄」（防止誤觸或重寫覆蓋）
+ */
+export function isPastHistoricalRow(row, now = new Date()) {
+  if (!row || !row.date) return false;
+  const rowDate = parseSheetDate(row.date);
+  if (!rowDate) return false;
+  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return rowDate.getTime() < todayMidnight.getTime();
+}
+
+export function createCleanRowMeta() {
+  return {
+    completedSets: [false, false, false, false, false],
+    draftSets: [null, null, null, null, null],
+    setRirs: [null, null, null, null, null],
+    warmupSets: [],
+    eccentricDone: false,
+    variant: '',
+    restSec: null,
+    feelings: [],
+    noteEditedManually: false,
+    completedAt: null
+  };
+}
 
 export class WorkoutStore {
   constructor(onChange) {
@@ -35,6 +85,8 @@ export class WorkoutStore {
     this.warmupState = this._loadJSON(STORAGE_KEYS.WARMUP, {});
     this.isSyncing = false;
     this._syncDebounceTimer = null;
+
+    this._purgeHistoricalFromQueue();
 
     window.addEventListener('online', () => {
       if (this.isConfigured() && this.getPendingSyncCount() > 0) {
@@ -70,6 +122,24 @@ export class WorkoutStore {
 
   _notify() {
     if (this.onChange) this.onChange();
+  }
+
+  /**
+   * 自動清理同步佇列中非今日或未帶明確日期的舊項目，徹底杜絕覆蓋歷史資料
+   */
+  _purgeHistoricalFromQueue() {
+    const todayStr = getTodaySheetDateStr();
+    let changed = false;
+    for (const [k, item] of Object.entries(this.syncQueue || {})) {
+      const itemDate = normalizeDateStr(item?.date);
+      if (!item || !item.dirtyByUser || (itemDate && itemDate !== todayStr)) {
+        delete this.syncQueue[k];
+        changed = true;
+      }
+    }
+    if (changed) {
+      this._saveJSON(STORAGE_KEYS.QUEUE, this.syncQueue);
+    }
   }
 
   isConfigured() {
@@ -115,26 +185,27 @@ export class WorkoutStore {
   getMeta(row) {
     const key = typeof row === 'string' ? row : getRowKey(row);
     if (!this.rowMeta[key]) {
-      this.rowMeta[key] = {
-        completedSets: [false, false, false, false, false],
-        draftSets: [null, null, null, null, null],
-        setRirs: [null, null, null, null, null],
-        warmupSets: [],
-        eccentricDone: false,
-        variant: '',
-        restSec: null,
-        feelings: [],
-        noteEditedManually: false,
-        completedAt: null
-      };
+      this.rowMeta[key] = createCleanRowMeta();
+    } else if (Array.isArray(this.rowMeta[key].feelings)) {
+      this.rowMeta[key].feelings = sanitizeFeelings(this.rowMeta[key].feelings);
     }
     return this.rowMeta[key];
+  }
+
+  resetMeta(row) {
+    const key = typeof row === 'string' ? row : getRowKey(row);
+    this.rowMeta[key] = createCleanRowMeta();
+    this._saveJSON(STORAGE_KEYS.META, this.rowMeta);
   }
 
   saveMeta(row, patch) {
     const key = typeof row === 'string' ? row : getRowKey(row);
     const current = this.getMeta(key);
-    this.rowMeta[key] = { ...current, ...patch };
+    const nextPatch = { ...patch };
+    if (Array.isArray(nextPatch.feelings)) {
+      nextPatch.feelings = sanitizeFeelings(nextPatch.feelings);
+    }
+    this.rowMeta[key] = { ...current, ...nextPatch };
     this._saveJSON(STORAGE_KEYS.META, this.rowMeta);
     this._notify();
   }
@@ -151,7 +222,9 @@ export class WorkoutStore {
   }
 
   /**
-   * 更新單一動作列（組數、狀態、備註），立即寫入本機並排入背景同步佇列
+   * 更新單一動作列（組數、狀態、備註）
+   * - 未填寫或跳過的組數嚴格存為 null
+   * - 僅當該列日期與「今天日期」完全相符時，才排入 Google Sheet 同步佇列，絕不覆寫歷史列！
    */
   updateRow(rowKeyOrObj, { sets, status, note, markCompletedAt = false }) {
     const key = typeof rowKeyOrObj === 'string' ? rowKeyOrObj : getRowKey(rowKeyOrObj);
@@ -159,16 +232,26 @@ export class WorkoutStore {
     if (idx === -1) return null;
 
     const target = { ...this.rows[idx] };
+
+    // 保護過去歷史紀錄不被意外修改
+    if (isPastHistoricalRow(target)) {
+      return target;
+    }
+
     if (Array.isArray(sets)) {
+      const meta = this.getMeta(key);
       target.sets = [0, 1, 2, 3, 4].map((i) => {
+        // 未實際打勾完成的組別一律維持 null（試算表留白）
+        if (!meta.completedSets[i]) return null;
         const v = sets[i];
         if (v === null || v === undefined || v === '') return null;
         const n = Number(v);
-        return Number.isFinite(n) && n >= 0 ? n : null;
+        return Number.isFinite(n) && n > 0 ? n : null;
       });
       target.total = sumSets(target.sets);
     }
-    if (status) {
+
+    if (status !== undefined && status !== null) {
       target.status = status;
     }
     if (note !== undefined) {
@@ -184,24 +267,30 @@ export class WorkoutStore {
       this._saveJSON(STORAGE_KEYS.META, this.rowMeta);
     }
 
-    // 加入待同步佇列（同列自動覆蓋去重）
-    this.syncQueue[key] = {
-      rowNumber: target.rowNumber,
-      week: target.week,
-      session: target.session,
-      exercise: target.exercise,
-      sets: target.sets,
-      status: target.status,
-      note: target.note,
-      queuedAt: Date.now()
-    };
-    this._saveJSON(STORAGE_KEYS.QUEUE, this.syncQueue);
-    this._notify();
+    // 嚴格檢查：只有「日期為今天（YYYY/MM/DD）且動作名稱明確」的使用者實際修改列，才允許寫回試算表
+    const todayStr = getTodaySheetDateStr();
+    const rowDateNorm = normalizeDateStr(target.date);
+    if (rowDateNorm && rowDateNorm === todayStr && target.exercise) {
+      this.syncQueue[key] = {
+        rowNumber: target.rowNumber,
+        week: target.week,
+        session: target.session,
+        date: rowDateNorm,
+        exercise: target.exercise,
+        sets: target.sets,
+        status: target.status,
+        note: target.note,
+        dirtyByUser: true,
+        queuedAt: Date.now()
+      };
+      this._saveJSON(STORAGE_KEYS.QUEUE, this.syncQueue);
 
-    if (this.config.autoSync && this.isConfigured() && navigator.onLine) {
-      this._scheduleAutoSync();
+      if (this.config.autoSync && this.isConfigured() && navigator.onLine) {
+        this._scheduleAutoSync();
+      }
     }
 
+    this._notify();
     return target;
   }
 
@@ -213,7 +302,7 @@ export class WorkoutStore {
   }
 
   /**
-   * 自動組合結構化訓練備註（與試算表 M 欄習慣一致）
+   * 自動組合結構化訓練備註（強制套用 sanitizeFeelings 防止互斥標籤並存）
    */
   composeSmartNote(row, prInfo = null) {
     const meta = this.getMeta(row);
@@ -233,7 +322,7 @@ export class WorkoutStore {
       }
     }
 
-    // 整理各組力竭感 RIR
+    // 整理各組力竭感 RIR（僅限實際已完成組別）
     const rirNotes = [];
     (meta.setRirs || []).forEach((rirId, idx) => {
       if (!rirId || !meta.completedSets[idx]) return;
@@ -248,8 +337,9 @@ export class WorkoutStore {
       parts.push('最後補2下4秒慢放');
     }
 
-    // 整理身體感受標籤
-    const chipLabels = (meta.feelings || [])
+    // 整理身體感受標籤（先經過互斥過濾）
+    const cleanFeelingIds = sanitizeFeelings(meta.feelings || []);
+    const chipLabels = cleanFeelingIds
       .map((id) => FEELING_CHIPS.find((c) => c.id === id)?.label)
       .filter(Boolean);
     if (chipLabels.length) {
@@ -259,26 +349,23 @@ export class WorkoutStore {
     return parts.join('｜');
   }
 
-  /**
-   * 測試與 Google Apps Script 的連線與通行密碼是否正確
-   */
   async testConnection() {
     if (!this.isConfigured()) {
       throw new Error('請先填寫 Apps Script 網頁應用程式網址與通行密碼');
     }
-    const res = await this._postToGAS({ action: 'ping' });
-    return res;
+    return this._postToGAS({ action: 'ping' });
   }
 
   /**
    * 從 Google 試算表拉取全部 96 筆最新課表與紀錄
-   * 若本機尚有未同步佇列，先推送再拉取，確保離線打卡紀錄絕不遺失！
+   * 先清除非今日的無效佇列，僅推送今日有明確日期的實際打卡，絕不覆蓋試算表歷史列！
    */
   async pullFromCloud() {
     if (!this.isConfigured()) {
       throw new Error('尚未設定 Google 試算表同步網址與通行密碼');
     }
 
+    this._purgeHistoricalFromQueue();
     if (this.getPendingSyncCount() > 0) {
       await this.flushSyncQueue();
       return { ok: true, mergedFromPush: true };
@@ -306,11 +393,16 @@ export class WorkoutStore {
   }
 
   /**
-   * 將本機待同步佇列推送回 Google 試算表
+   * 將本機「今日實際修改列」推送回 Google 試算表
    */
   async flushSyncQueue() {
     if (!this.isConfigured() || !navigator.onLine) return false;
-    const entries = Object.entries(this.syncQueue);
+    this._purgeHistoricalFromQueue();
+
+    const todayStr = getTodaySheetDateStr();
+    const entries = Object.entries(this.syncQueue).filter(
+      ([, val]) => val && val.dirtyByUser && normalizeDateStr(val.date) === todayStr && val.exercise
+    );
     if (!entries.length) return true;
 
     if (this.isSyncing) return false;
@@ -326,7 +418,6 @@ export class WorkoutStore {
         updates
       });
 
-      // 移除已成功送出的佇列項目（若同步期間使用者又新打了某一列，比對 queuedAt 保留最新）
       for (const k of snapshotKeys) {
         const sentItem = updates.find((u) => `${u.week}|${u.session}|${u.exercise}` === k);
         const currentQueued = this.syncQueue[k];
@@ -336,7 +427,6 @@ export class WorkoutStore {
       }
       this._saveJSON(STORAGE_KEYS.QUEUE, this.syncQueue);
 
-      // 若佇列已清空，順便套用雲端回傳的最新試算表快照（確保總次數公式一致）
       if (this.getPendingSyncCount() === 0 && res && Array.isArray(res.rows)) {
         this._applyCloudSnapshot(res);
       }
@@ -355,19 +445,35 @@ export class WorkoutStore {
     }
   }
 
+  /**
+   * 套用試算表快照：
+   * - 未開始且無組數的新課次一律清空本機暫存狀態（避免前次測試殘留體感標籤！）
+   * - 已有紀錄的列嚴格還原已填組數（空儲存格保持 null，絕不補入目標次數）
+   */
   _applyCloudSnapshot(data) {
     if (data && Array.isArray(data.rows) && data.rows.length > 0) {
-      this.rows = data.rows;
+      this.rows = data.rows.map((r) => ({
+        ...r,
+        sets: [0, 1, 2, 3, 4].map((i) => {
+          const v = Array.isArray(r.sets) ? r.sets[i] : null;
+          if (v === null || v === undefined || v === '') return null;
+          const n = Number(v);
+          return Number.isFinite(n) && n > 0 ? n : null;
+        })
+      }));
       this._saveJSON(STORAGE_KEYS.ROWS, this.rows);
 
-      // 同步更新本地 completedSets 遮罩以反映試算表已有數據的組別
       for (const r of this.rows) {
         const key = getRowKey(r);
-        const meta = this.getMeta(key);
-        const hasCloudSets = r.sets.some((v) => v !== null && v !== '' && Number(v) > 0);
-        if (hasCloudSets) {
-          meta.completedSets = r.sets.map((v) => v !== null && v !== '' && Number(v) > 0);
+        const hasCloudSets = r.sets.some((v) => v !== null && Number(v) > 0);
+        if (!hasCloudSets && r.status === '未開始') {
+          // 全新未開始的訓練動作：徹底重置暫存標籤、RIR 與草稿，防止任何狀態殘留！
+          this.rowMeta[key] = createCleanRowMeta();
+        } else {
+          const meta = this.getMeta(key);
+          meta.completedSets = r.sets.map((v) => v !== null && Number(v) > 0);
           meta.draftSets = [...r.sets];
+          meta.feelings = sanitizeFeelings(meta.feelings || []);
         }
       }
       this._saveJSON(STORAGE_KEYS.META, this.rowMeta);
@@ -388,7 +494,6 @@ export class WorkoutStore {
     const response = await fetch(url, {
       method: 'POST',
       headers: {
-        // 使用 text/plain 避開跨網域 CORS OPTIONS 預檢請求（Google Apps Script 標準最佳實踐）
         'Content-Type': 'text/plain;charset=utf-8'
       },
       body: JSON.stringify({
@@ -408,9 +513,6 @@ export class WorkoutStore {
     return json;
   }
 
-  /**
-   * 匯出與「訓練紀錄表」欄位一致的 CSV（含 UTF-8 BOM 支援 Excel / Numbers 正確顯示中文）
-   */
   exportCSV() {
     const headers = [
       '週次',

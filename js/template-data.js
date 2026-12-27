@@ -93,15 +93,50 @@ export const RIR_OPTIONS = [
 ];
 
 export const FEELING_CHIPS = [
-  { id: 'tempo_ok', label: '標準 3-1-1', category: 'positive' },
-  { id: 'pump_great', label: '發力感很好', category: 'positive' },
-  { id: 'breath_ok', label: '呼吸順暢', category: 'positive' },
-  { id: 'eccentric_done', label: '已補慢放', category: 'positive' },
-  { id: 'mild_sore', label: '微酸可控', category: 'neutral' },
-  { id: 'tired', label: '力不從心', category: 'caution' },
-  { id: 'muscle_sore', label: '肌肉酸痛', category: 'caution' },
-  { id: 'stomach', label: '肚子漲／不適', category: 'caution' }
+  // 體能與發力狀態（單選互斥 group: 'energy' — 避免同時出現「發力感很好」與「力不從心」）
+  { id: 'pump_great', label: '發力感很好', category: 'positive', group: 'energy', groupLabel: '發力與體能（單選）' },
+  { id: 'tired', label: '力不從心', category: 'caution', group: 'energy', groupLabel: '發力與體能（單選）' },
+
+  // 肌肉疲勞度（單選互斥 group: 'soreness' — 避免同時出現「微酸可控」與「肌肉酸痛」）
+  { id: 'mild_sore', label: '微酸可控', category: 'neutral', group: 'soreness', groupLabel: '肌肉感受（單選）' },
+  { id: 'muscle_sore', label: '肌肉酸痛', category: 'caution', group: 'soreness', groupLabel: '肌肉感受（單選）' },
+
+  // 呼吸與腸胃狀態（單選互斥 group: 'comfort'）
+  { id: 'breath_ok', label: '呼吸順暢', category: 'positive', group: 'comfort', groupLabel: '呼吸與腸胃（單選）' },
+  { id: 'stomach', label: '肚子漲／不適', category: 'caution', group: 'comfort', groupLabel: '呼吸與腸胃（單選）' },
+
+  // 動作節奏執行（可搭配勾選）
+  { id: 'tempo_ok', label: '標準 3-1-1', category: 'positive', group: null, groupLabel: '節奏與慢放執行' },
+  { id: 'eccentric_done', label: '已補慢放', category: 'positive', group: null, groupLabel: '節奏與慢放執行' }
 ];
+
+/**
+ * 清理並強制執行體感標籤互斥規則（同一個 group 只保留最後選取的一項）
+ */
+export function sanitizeFeelings(feelingIds = []) {
+  if (!Array.isArray(feelingIds)) return [];
+  const validMap = new Map(FEELING_CHIPS.map((c) => [c.id, c]));
+  const groupWinner = new Map();
+  const ordered = [];
+
+  for (const id of feelingIds) {
+    const chip = validMap.get(id);
+    if (!chip) continue;
+    if (chip.group) {
+      groupWinner.set(chip.group, id);
+    }
+    if (!ordered.includes(id)) {
+      ordered.push(id);
+    }
+  }
+
+  return ordered.filter((id) => {
+    const chip = validMap.get(id);
+    if (!chip) return false;
+    if (chip.group && groupWinner.get(chip.group) !== id) return false;
+    return true;
+  });
+}
 
 export const PROGRAM_PHASES = [
   {

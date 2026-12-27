@@ -8,6 +8,7 @@ import {
   WARMUP_CHECKLIST,
   RIR_OPTIONS,
   FEELING_CHIPS,
+  sanitizeFeelings,
   PROGRAM_PHASES,
   PROGRAM_RULES
 } from './template-data.js';
@@ -33,7 +34,7 @@ import {
   formatMMSS
 } from './timer-audio.js';
 
-import { WorkoutStore } from './sync.js';
+import { WorkoutStore, isPastHistoricalRow } from './sync.js';
 import { PluginHost, APP_VERSION, checkAndApplyPWAUpdate } from './plugin-host.js';
 import {
   renderCompletionRingSVG,
@@ -99,6 +100,7 @@ class CalisthenicsApp {
   }
 
   jumpToNextPendingSession(showFeedback = true) {
+    this.resetTransientUIState();
     const sessions = this.getSessions();
     if (!sessions.length) return;
     const nextIdx = sessions.findIndex((s) => !s.isComplete);
@@ -107,6 +109,19 @@ class CalisthenicsApp {
       const s = sessions[this.currentSessionIdx];
       this.showToast(`已定位至 ${s.week}・${s.session}`);
       this.renderWorkoutTab();
+    }
+  }
+
+  /**
+   * 切換課次或開啟新訓練時，確實清空暫存互動狀態與開啟的抽屜
+   */
+  resetTransientUIState() {
+    this.activeFinishRowKey = null;
+    this.closeFinishDrawer();
+    this.closeModal();
+    if (this.tempoPacer && this.tempoPacer.active) {
+      this.tempoPacer.stop();
+      this.activeTempoRowKey = null;
     }
   }
 
@@ -134,6 +149,7 @@ class CalisthenicsApp {
     // 課次左右切換
     document.getElementById('btnPrevSession').addEventListener('click', () => {
       if (this.currentSessionIdx > 0) {
+        this.resetTransientUIState();
         this.currentSessionIdx--;
         this.renderWorkoutTab();
       }
@@ -142,6 +158,7 @@ class CalisthenicsApp {
     document.getElementById('btnNextSession').addEventListener('click', () => {
       const sessions = this.getSessions();
       if (this.currentSessionIdx < sessions.length - 1) {
+        this.resetTransientUIState();
         this.currentSessionIdx++;
         this.renderWorkoutTab();
       }
@@ -427,22 +444,25 @@ class CalisthenicsApp {
     const spec = parseTargetSpec(row.target);
     const prevInfo = getPreviousRecord(this.store.rows, row);
     const advice = computeOverloadAdvice(row, prevInfo, spec);
+    const isHistoryLocked = isPastHistoricalRow(row);
 
     // 決定顯示幾組正式組 (1~5 組)
     const filledSetCount = row.sets.reduce((last, v, idx) => (v !== null && v !== '' && Number(v) > 0 ? idx + 1 : last), 0);
     const visibleSets = Math.max(1, Math.min(5, meta.customSetCount || Math.max(spec.plannedSets, filledSetCount)));
 
-    // 取得每組目前顯示的預填次數與完成狀態
+    // 取得每組目前顯示的預填次數與完成狀態（歷史或跳過留白的組別絕不補入目標次數）
     const displayReps = [];
     const completedMask = [];
     for (let i = 0; i < visibleSets; i++) {
       const savedVal = row.sets[i];
       const hasSaved = savedVal !== null && savedVal !== '' && Number(savedVal) > 0;
-      const isDone = Boolean(meta.completedSets[i] || hasSaved);
+      const isDone = isHistoryLocked ? hasSaved : Boolean(meta.completedSets[i] && hasSaved);
       completedMask.push(isDone);
 
       if (hasSaved) {
         displayReps.push(Number(savedVal));
+      } else if (isHistoryLocked) {
+        displayReps.push(null); // 歷史跳過組別直接顯示留白「—」
       } else if (meta.draftSets && meta.draftSets[i] !== null && meta.draftSets[i] !== undefined) {
         displayReps.push(Number(meta.draftSets[i]));
       } else {
@@ -450,7 +470,7 @@ class CalisthenicsApp {
       }
     }
 
-    const activeCommittedSets = displayReps.map((val, idx) => (completedMask[idx] ? val : null));
+    const activeCommittedSets = displayReps.map((val, idx) => (completedMask[idx] && val !== null ? val : null));
     const prInfo = detectExercisePR(this.store.rows, row, activeCommittedSets);
 
     let cardStateClass = '';
@@ -463,6 +483,9 @@ class CalisthenicsApp {
       statusBadgeHTML = `<span class="status-tag adjusted">◐ 調整／跳過</span>`;
     } else if (completedMask.some(Boolean)) {
       statusBadgeHTML = `<span class="status-tag pending" style="color:var(--accent-cyan)">進行中 (${sumSets(activeCommittedSets)}下)</span>`;
+    }
+    if (isHistoryLocked) {
+      statusBadgeHTML = `<span class="status-tag pending" title="過去歷史紀錄唯讀保護">🔒 歷史</span> ` + statusBadgeHTML;
     }
 
     const chosenRest = meta.restSec || exMeta.defaultRest;
@@ -523,20 +546,27 @@ class CalisthenicsApp {
       const rirId = meta.setRirs ? meta.setRirs[idx] : null;
       const rirObj = rirId ? RIR_OPTIONS.find((o) => o.id === rirId) : null;
       const badgeLabel = spec.isAmrap ? 'MAX' : `${idx + 1}`;
+      const isSkippedBlank = repVal === null;
 
       return `
         <div class="set-row ${done ? 'completed' : ''}">
           <div class="set-badge">${badgeLabel}</div>
           <div class="set-ghost-col">
-            <span class="ghost-prev-text">${prevSetVal ? `上次 ${prevSetVal} 下` : `目標 ${advice.suggestedSets[idx] ?? spec.minReps} 下`}</span>
+            <span class="ghost-prev-text">${
+              isSkippedBlank
+                ? '本組留白（已跳過）'
+                : prevSetVal
+                ? `上次 ${prevSetVal} 下`
+                : `建議 ${advice.suggestedSets[idx] ?? spec.minReps} 下（未勾選不寫入）`
+            }</span>
             ${done && rirObj ? `<span class="set-rir-mini">${escapeHTML(rirObj.short)}</span>` : ''}
           </div>
           <div class="rep-stepper">
-            <button type="button" class="step-btn" data-action="rep-step" data-row-key="${escapeHTML(rowKey)}" data-set-idx="${idx}" data-delta="-1" aria-label="減少次數">−</button>
-            <span class="rep-val">${repVal}</span>
-            <button type="button" class="step-btn" data-action="rep-step" data-row-key="${escapeHTML(rowKey)}" data-set-idx="${idx}" data-delta="1" aria-label="增加次數">+</button>
+            <button type="button" class="step-btn" data-action="rep-step" data-row-key="${escapeHTML(rowKey)}" data-set-idx="${idx}" data-delta="-1" ${isHistoryLocked ? 'disabled' : ''} aria-label="減少次數">−</button>
+            <span class="rep-val">${isSkippedBlank ? '—' : repVal}</span>
+            <button type="button" class="step-btn" data-action="rep-step" data-row-key="${escapeHTML(rowKey)}" data-set-idx="${idx}" data-delta="1" ${isHistoryLocked ? 'disabled' : ''} aria-label="增加次數">+</button>
           </div>
-          <button type="button" class="set-check-btn" data-action="toggle-set" data-row-key="${escapeHTML(rowKey)}" data-set-idx="${idx}" aria-label="完成第 ${idx + 1} 組">✓</button>
+          <button type="button" class="set-check-btn" data-action="toggle-set" data-row-key="${escapeHTML(rowKey)}" data-set-idx="${idx}" ${isHistoryLocked ? 'disabled' : ''} aria-label="完成第 ${idx + 1} 組">✓</button>
         </div>
       `;
     }).join('');
@@ -641,6 +671,7 @@ class CalisthenicsApp {
     if (!btn) return;
 
     if (btn.dataset.jumpSession !== undefined) {
+      this.resetTransientUIState();
       this.currentSessionIdx = Number(btn.dataset.jumpSession);
       this.switchTab('workout');
       return;
@@ -662,6 +693,14 @@ class CalisthenicsApp {
 
     const action = btn.dataset.action;
     const rowKey = btn.dataset.rowKey;
+
+    if (rowKey && ['pick-variant', 'rep-step', 'toggle-set', 'add-warmup', 'adjust-set-count', 'toggle-eccentric', 'open-finish-drawer'].includes(action)) {
+      const targetRow = this.findRow(rowKey);
+      if (targetRow && isPastHistoricalRow(targetRow)) {
+        this.showToast('🔒 過去日期的歷史紀錄受保護，不會覆蓋試算表');
+        return;
+      }
+    }
 
     switch (action) {
       case 'go-sync':
@@ -795,19 +834,21 @@ class CalisthenicsApp {
 
   adjustSetReps(rowKey, setIdx, delta) {
     const row = this.findRow(rowKey);
-    if (!row) return;
+    if (!row || isPastHistoricalRow(row)) return;
     const meta = this.store.getMeta(rowKey);
     const currentVal = this.getEffectiveRepForSet(row, setIdx);
-    const nextVal = Math.max(0, currentVal + delta);
+    const nextVal = Math.max(1, currentVal + delta);
 
     const draftSets = [...(meta.draftSets || [null, null, null, null, null])];
     draftSets[setIdx] = nextVal;
     this.store.saveMeta(rowKey, { draftSets });
 
-    // 若該組已經打勾完成，同步更新正式組數與試算表佇列
-    if (meta.completedSets[setIdx] || (row.sets[setIdx] !== null && Number(row.sets[setIdx]) > 0)) {
-      const nextSets = [...row.sets];
-      nextSets[setIdx] = nextVal;
+    // 僅當該組已經打勾完成時，才更新該組數值（其餘未勾選組別一律保持 null 留白）
+    if (meta.completedSets[setIdx]) {
+      const nextSets = [0, 1, 2, 3, 4].map((i) => {
+        if (!meta.completedSets[i]) return null;
+        return i === setIdx ? nextVal : row.sets[i];
+      });
       this.store.updateRow(rowKey, { sets: nextSets });
       this.checkAndCelebratePR(rowKey, nextSets);
     }
@@ -815,7 +856,7 @@ class CalisthenicsApp {
 
   toggleSetComplete(rowKey, setIdx) {
     const row = this.findRow(rowKey);
-    if (!row) return;
+    if (!row || isPastHistoricalRow(row)) return;
     const meta = this.store.getMeta(rowKey);
     const spec = parseTargetSpec(row.target);
     const exMeta = EXERCISES_META[row.exercise];
@@ -823,26 +864,48 @@ class CalisthenicsApp {
     const filledSetCount = row.sets.reduce((last, v, idx) => (v !== null && v !== '' && Number(v) > 0 ? idx + 1 : last), 0);
     const visibleSets = Math.max(1, Math.min(5, meta.customSetCount || Math.max(spec.plannedSets, filledSetCount)));
 
-    const wasDone = Boolean(meta.completedSets[setIdx] || (row.sets[setIdx] !== null && Number(row.sets[setIdx]) > 0));
+    const wasDone = Boolean(meta.completedSets[setIdx] && row.sets[setIdx] !== null && Number(row.sets[setIdx]) > 0);
     const completedSets = [...meta.completedSets];
     const draftSets = [...(meta.draftSets || [null, null, null, null, null])];
-    const nextSets = [...row.sets];
+    const setRirs = [...(meta.setRirs || [null, null, null, null, null])];
 
     if (wasDone) {
-      // 取消完成本組（保留數字於 draftSets 方便修改重按）
+      // 取消完成本組：該組儲存格嚴格清空為 null，若全數取消則重置本動作所有暫存標籤與狀態！
       draftSets[setIdx] = this.getEffectiveRepForSet(row, setIdx);
       completedSets[setIdx] = false;
-      nextSets[setIdx] = null;
+      setRirs[setIdx] = null;
       const anyStillDone = completedSets.slice(0, visibleSets).some(Boolean);
-      this.store.saveMeta(rowKey, { completedSets, draftSets });
-      this.store.updateRow(rowKey, {
-        sets: nextSets,
-        status: anyStillDone ? row.status : '未開始'
-      });
+
+      if (!anyStillDone) {
+        this.store.resetMeta(rowKey);
+        this.store.saveMeta(rowKey, { draftSets });
+        this.store.updateRow(rowKey, {
+          sets: [null, null, null, null, null],
+          status: '未開始',
+          note: ''
+        });
+      } else {
+        this.store.saveMeta(rowKey, { completedSets, draftSets, setRirs });
+        const nextSets = [0, 1, 2, 3, 4].map((i) => (i < visibleSets && completedSets[i] ? row.sets[i] : null));
+        const prInfo = detectExercisePR(this.store.rows, row, nextSets);
+        const nextNote = meta.noteEditedManually ? row.note : this.store.composeSmartNote({ ...row, sets: nextSets }, prInfo);
+        this.store.updateRow(rowKey, {
+          sets: nextSets,
+          note: nextNote
+        });
+      }
       return;
     }
 
-    // 打卡完成本組！
+    // 若本動作是從 0 組全新開始第 1 次打卡，確保先清空殘留的舊體感標籤！
+    const hadAnyPriorCompletedSet = completedSets.some(Boolean) || row.sets.some((v) => v !== null && Number(v) > 0);
+    let cleanFeelings = sanitizeFeelings(meta.feelings || []);
+    let noteEditedManually = meta.noteEditedManually;
+    if (!hadAnyPriorCompletedSet && row.status === '未開始') {
+      cleanFeelings = [];
+      noteEditedManually = false;
+    }
+
     const session = this.getSessions()[this.currentSessionIdx];
     if (session) {
       this.workoutTimer.ensureStartedForSession(session.key);
@@ -852,24 +915,25 @@ class CalisthenicsApp {
     draftSets[setIdx] = repVal;
     completedSets[setIdx] = true;
 
-    for (let i = 0; i < visibleSets; i++) {
-      if (completedSets[i]) {
-        nextSets[i] = i === setIdx ? repVal : (nextSets[i] ?? this.getEffectiveRepForSet(row, i));
-      }
-    }
+    // 嚴格組裝 sets：只寫入已實際勾選的組別，未填或跳過的組別一律留白 (null)！
+    const nextSets = [0, 1, 2, 3, 4].map((i) => {
+      if (i >= visibleSets || !completedSets[i]) return null;
+      if (i === setIdx) return repVal;
+      const existing = row.sets[i];
+      return existing !== null && existing !== '' && Number(existing) > 0 ? Number(existing) : null;
+    });
 
     const allSetsDone = Array.from({ length: visibleSets }, (_, i) => completedSets[i]).every(Boolean);
-    const nextStatus = allSetsDone ? (row.status === '調整／跳過' ? '調整／跳過' : '已完成') : row.status;
 
-    this.store.saveMeta(rowKey, { completedSets, draftSets });
+    // 不因總次數 > 0 強制改為「已完成」；維持原狀態直到使用者在「身體感覺＆收尾」抽屜明確儲存狀態！
+    this.store.saveMeta(rowKey, { completedSets, draftSets, feelings: cleanFeelings, noteEditedManually });
     const prInfo = detectExercisePR(this.store.rows, row, nextSets);
-    const nextNote = meta.noteEditedManually ? row.note : this.store.composeSmartNote({ ...row, sets: nextSets }, prInfo);
+    const nextNote = noteEditedManually ? row.note : this.store.composeSmartNote({ ...row, sets: nextSets }, prInfo);
 
     this.store.updateRow(rowKey, {
       sets: nextSets,
-      status: nextStatus,
-      note: nextNote,
-      markCompletedAt: allSetsDone
+      status: row.status,
+      note: nextNote
     });
 
     const gotPR = this.checkAndCelebratePR(rowKey, nextSets);
@@ -1012,35 +1076,75 @@ class CalisthenicsApp {
   }
 
   /* ==========================================================================
-     動作收尾抽屜（身體感覺標籤 ＋ 完成狀態 ＋ 備註）
+     動作收尾抽屜（身體感覺互斥標籤 ＋ 使用者明確完成狀態 ＋ 備註）
      ========================================================================== */
   openFinishDrawer(rowKey, lastSetIndex = null) {
     const row = this.findRow(rowKey);
-    if (!row) return;
+    if (!row || isPastHistoricalRow(row)) return;
+
+    this.activeFinishRowKey = rowKey;
+    const spec = parseTargetSpec(row.target);
     const meta = this.store.getMeta(rowKey);
-    const prInfo = detectExercisePR(this.store.rows, row, row.sets);
 
-    const activeSetIndices = row.sets
-      .map((v, i) => (v !== null && v !== '' && Number(v) > 0 ? i : -1))
-      .filter((i) => i >= 0);
+    // 每次打開時強制清理一次互斥體感標籤，杜絕舊暫存矛盾
+    const cleanedInitialFeelings = sanitizeFeelings(meta.feelings || []);
+    if (cleanedInitialFeelings.length !== (meta.feelings || []).length) {
+      this.store.saveMeta(rowKey, { feelings: cleanedInitialFeelings });
+    }
+
+    const visibleSets = Math.max(1, Math.min(5, meta.customSetCount || spec.plannedSets));
+    const activeSetIndices = [0, 1, 2, 3, 4].filter(
+      (i) => meta.completedSets[i] && row.sets[i] !== null && row.sets[i] !== '' && Number(row.sets[i]) > 0
+    );
     const targetLastIdx =
-      lastSetIndex !== null ? lastSetIndex : activeSetIndices.length ? activeSetIndices[activeSetIndices.length - 1] : null;
+      lastSetIndex !== null && meta.completedSets[lastSetIndex]
+        ? lastSetIndex
+        : activeSetIndices.length
+        ? activeSetIndices[activeSetIndices.length - 1]
+        : null;
 
-    let draftStatus = row.status === '調整／跳過' ? '調整／跳過' : '已完成';
-    let currentNote = row.note || this.store.composeSmartNote(row, prInfo);
+    // 決定初始狀態選項：若已有明確狀態則沿用；若尚未設定，缺組／跳過組預設選「調整／跳過」，絕不因總次數 > 0 強迫變「已完成」！
+    let draftStatus = row.status;
+    if (draftStatus === '未開始') {
+      if (activeSetIndices.length >= visibleSets) {
+        draftStatus = '已完成';
+      } else if (activeSetIndices.length > 0) {
+        draftStatus = '調整／跳過';
+      } else {
+        draftStatus = '調整／跳過';
+      }
+    }
+
+    const prInfo = detectExercisePR(this.store.rows, row, row.sets);
+    let currentNote = meta.noteEditedManually && row.note ? row.note : this.store.composeSmartNote(row, prInfo);
 
     const backdrop = document.getElementById('finishDrawerBackdrop');
     const container = document.getElementById('finishDrawerContent');
 
+    // 依群組整理體感標籤，視覺清楚標示單選互斥
+    const feelingGroups = [
+      { key: 'energy', title: '發力與體能（單選互斥）', items: FEELING_CHIPS.filter((c) => c.group === 'energy') },
+      { key: 'soreness', title: '肌肉酸痛感（單選互斥）', items: FEELING_CHIPS.filter((c) => c.group === 'soreness') },
+      { key: 'comfort', title: '呼吸與腸胃（單選互斥）', items: FEELING_CHIPS.filter((c) => c.group === 'comfort') },
+      { key: 'exec', title: '節奏與慢放執行（可複選）', items: FEELING_CHIPS.filter((c) => !c.group) }
+    ];
+
     const renderDrawer = () => {
+      const latestRow = this.findRow(rowKey);
       const latestMeta = this.store.getMeta(rowKey);
+      const selectedFeelings = sanitizeFeelings(latestMeta.feelings || []);
       const lastRir = targetLastIdx !== null && latestMeta.setRirs ? latestMeta.setRirs[targetLastIdx] : null;
+      const skippedSetsCount = Math.max(0, visibleSets - activeSetIndices.length);
 
       container.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
           <div>
-            <div style="font-size:1.08rem;font-weight:800">${escapeHTML(row.exercise)}・收尾紀錄</div>
-            <div style="font-size:0.78rem;color:var(--text-muted)">本次共完成 ${sumSets(row.sets)} 下</div>
+            <div style="font-size:1.08rem;font-weight:800">${escapeHTML(latestRow.exercise)}・收尾紀錄</div>
+            <div style="font-size:0.76rem;color:var(--text-muted)">
+              已勾選 ${activeSetIndices.length}/${visibleSets} 組（共 ${sumSets(latestRow.sets)} 下）${
+                skippedSetsCount > 0 ? `・<span style="color:var(--accent-amber)">${skippedSetsCount} 組留白跳過</span>` : ''
+              }
+            </div>
           </div>
           <button type="button" class="ghost-pill-btn" id="btnCloseFinish">關閉</button>
         </div>
@@ -1049,7 +1153,7 @@ class CalisthenicsApp {
           targetLastIdx !== null
             ? `
               <div style="margin-bottom:14px">
-                <div class="form-label">第 ${targetLastIdx + 1} 組（最後一組）力竭程度</div>
+                <div class="form-label">第 ${targetLastIdx + 1} 組力竭程度</div>
                 <div class="rir-chip-row" id="finishLastSetRir">
                   ${RIR_OPTIONS.map(
                     (opt) => `
@@ -1064,22 +1168,42 @@ class CalisthenicsApp {
             : ''
         }
 
-        <div class="form-label">整體身體感覺（可多選，自動寫入備註）</div>
-        <div class="feeling-grid" id="finishFeelingGrid">
-          ${FEELING_CHIPS.map((chip) => {
-            const sel = (latestMeta.feelings || []).includes(chip.id) ? 'selected' : '';
-            const cat = chip.category === 'caution' ? 'caution' : '';
-            return `<button type="button" class="feeling-chip ${sel} ${cat}" data-feeling-id="${chip.id}">${escapeHTML(chip.label)}</button>`;
-          }).join('')}
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <div class="form-label" style="margin:0">身體感覺標籤（互斥項目自動單選切換）</div>
+          <button type="button" id="btnClearFeelings" style="font-size:0.73rem;color:var(--text-muted);font-weight:700">✕ 清空標籤</button>
         </div>
 
-        <div class="form-label">完成狀態</div>
-        <div class="status-switch-row">
+        <div id="finishFeelingGrid" style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px">
+          ${feelingGroups
+            .map(
+              (grp) => `
+            <div>
+              <div style="font-size:0.7rem;color:var(--text-dim);font-weight:700;margin-bottom:5px">${escapeHTML(grp.title)}</div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px">
+                ${grp.items
+                  .map((chip) => {
+                    const sel = selectedFeelings.includes(chip.id) ? 'selected' : '';
+                    const cat = chip.category === 'caution' ? 'caution' : '';
+                    return `<button type="button" class="feeling-chip ${sel} ${cat}" data-feeling-id="${chip.id}">${escapeHTML(chip.label)}</button>`;
+                  })
+                  .join('')}
+              </div>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+
+        <div class="form-label">完成狀態（依你實際勾選寫入試算表）</div>
+        <div class="status-switch-row" style="grid-template-columns:1fr 1fr 0.75fr">
           <button type="button" class="status-choice-btn ${draftStatus === '已完成' ? 'active-done' : ''}" data-status-pick="已完成">
-            ✓ 已完成標準課表
+            ✓ 已完成
           </button>
           <button type="button" class="status-choice-btn ${draftStatus === '調整／跳過' ? 'active-adj' : ''}" data-status-pick="調整／跳過">
-            ◐ 調整組數／跳過
+            ◐ 調整／跳過
+          </button>
+          <button type="button" class="status-choice-btn ${draftStatus === '未開始' ? 'active-adj' : ''}" data-status-pick="未開始">
+            未開始
           </button>
         </div>
 
@@ -1105,15 +1229,35 @@ class CalisthenicsApp {
         });
       }
 
+      container.querySelector('#btnClearFeelings').addEventListener('click', () => {
+        this.store.saveMeta(rowKey, { feelings: [], noteEditedManually: false });
+        currentNote = this.store.composeSmartNote(this.findRow(rowKey), prInfo);
+        renderDrawer();
+      });
+
       container.querySelector('#finishFeelingGrid').addEventListener('click', (ev) => {
         const b = ev.target.closest('[data-feeling-id]');
         if (!b) return;
         const id = b.dataset.feelingId;
-        const cur = new Set(this.store.getMeta(rowKey).feelings || []);
-        if (cur.has(id)) cur.delete(id);
-        else cur.add(id);
-        // 若點選「肌肉酸痛」或「肚子漲／不適」且組數未滿，貼心保留使用者可切狀態
-        this.store.saveMeta(rowKey, { feelings: Array.from(cur), noteEditedManually: false });
+        const clickedChip = FEELING_CHIPS.find((c) => c.id === id);
+        if (!clickedChip) return;
+
+        let list = sanitizeFeelings(this.store.getMeta(rowKey).feelings || []);
+        if (list.includes(id)) {
+          // 再次點擊同一標籤：取消選取
+          list = list.filter((x) => x !== id);
+        } else {
+          // 若屬於互斥單選群組（例如 energy: 發力感很好 vs 力不從心），先移除同群組其他標籤！
+          if (clickedChip.group) {
+            list = list.filter((existingId) => {
+              const exChip = FEELING_CHIPS.find((c) => c.id === existingId);
+              return !exChip || exChip.group !== clickedChip.group;
+            });
+          }
+          list.push(id);
+        }
+
+        this.store.saveMeta(rowKey, { feelings: sanitizeFeelings(list), noteEditedManually: false });
         currentNote = this.store.composeSmartNote(this.findRow(rowKey), prInfo);
         renderDrawer();
       });
@@ -1139,13 +1283,23 @@ class CalisthenicsApp {
 
       container.querySelector('#btnSaveFinish').addEventListener('click', () => {
         const finalNote = container.querySelector('#finishNoteInput').value.trim();
+        const latestM = this.store.getMeta(rowKey);
+        const latestR = this.findRow(rowKey);
+        // 再次確保未勾選／跳過的組別為 null（試算表留白）
+        const cleanSets = [0, 1, 2, 3, 4].map((i) =>
+          latestM.completedSets[i] && latestR.sets[i] !== null && Number(latestR.sets[i]) > 0
+            ? Number(latestR.sets[i])
+            : null
+        );
+
         this.store.updateRow(rowKey, {
+          sets: cleanSets,
           status: draftStatus,
           note: finalNote,
-          markCompletedAt: true
+          markCompletedAt: draftStatus === '已完成' || draftStatus === '調整／跳過'
         });
         this.closeFinishDrawer();
-        this.showToast(`已儲存「${row.exercise}」紀錄！`);
+        this.showToast(`已儲存「${latestR.exercise}」（${draftStatus}）！`);
 
         // 檢查整堂課 4 個動作是否已全部完成
         const updatedSession = this.getSessions()[this.currentSessionIdx];
@@ -1164,6 +1318,7 @@ class CalisthenicsApp {
   }
 
   closeFinishDrawer() {
+    this.activeFinishRowKey = null;
     document.getElementById('finishDrawerBackdrop').classList.add('hidden');
   }
 

@@ -170,8 +170,9 @@ function readAllData(ss) {
 
 /**
  * 精準寫入「訓練紀錄表」：
- * - 只寫入 F:J（第 1~5 組正式次數）與 L:M（完成狀態、備註）
- * - 絕不觸碰 K 欄（保留 =SUM(F:J) 公式與總覽連動統計！）
+ * - 嚴格核對「當天日期 (C 欄) ＋ 動作名稱 (D 欄)」完全相符，拒絕覆寫過去已完成的歷史列
+ * - 未填或跳過的組數寫入空字串 ""，絕不補值
+ * - 只寫入 F:J（第 1~5 組正式次數）與 L:M（完成狀態、備註），絕不觸碰 K 欄公式
  */
 function applyRowUpdates(ss, updates) {
   if (!updates.length) return 0;
@@ -184,17 +185,17 @@ function applyRowUpdates(ss, updates) {
   if (lastRow < 2) return 0;
 
   const numRows = lastRow - 1;
-  const idCols = logSheet.getRange(2, 1, numRows, 4).getDisplayValues();
+  const idCols = logSheet.getRange(2, 1, numRows, 13).getDisplayValues();
+  const todayStr = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy/MM/dd');
 
-  // 建立 (週次|次別|動作) -> rowNumber 對照表，雙重校驗避免寫錯列
-  const lookup = {};
+  // 建立 (標準化日期|動作名稱) -> rowNumber 對照表
+  const dateExLookup = {};
   for (let i = 0; i < numRows; i++) {
-    const key = [
-      String(idCols[i][0] || '').trim(),
-      String(idCols[i][1] || '').trim(),
-      String(idCols[i][3] || '').trim()
-    ].join('|');
-    lookup[key] = i + 2;
+    const rDate = normalizeSheetDate(idCols[i][2]);
+    const rEx = String(idCols[i][3] || '').trim();
+    if (rDate && rEx) {
+      dateExLookup[rDate + '|' + rEx] = i + 2;
+    }
   }
 
   let count = 0;
@@ -202,39 +203,43 @@ function applyRowUpdates(ss, updates) {
     const item = updates[u];
     if (!item) continue;
 
-    let targetRow = Number(item.rowNumber);
-    const matchKey = [
-      String(item.week || '').trim(),
-      String(item.session || '').trim(),
-      String(item.exercise || '').trim()
-    ].join('|');
+    const itemDate = normalizeSheetDate(item.date);
+    const itemEx = String(item.exercise || '').trim();
+    if (!itemDate || !itemEx) continue;
 
-    // 優先確認 rowNumber 該列動作名稱是否吻合；若不吻合則以鍵值查找
+    // 防覆蓋保護：只允許更新「當天日期」的訓練列，拒絕重寫過去日期的歷史列
+    if (itemDate !== todayStr) {
+      continue;
+    }
+
+    let targetRow = Number(item.rowNumber);
     if (
       !Number.isInteger(targetRow) ||
       targetRow < 2 ||
       targetRow > lastRow ||
-      String(idCols[targetRow - 2][3] || '').trim() !== String(item.exercise || '').trim()
+      normalizeSheetDate(idCols[targetRow - 2][2]) !== itemDate ||
+      String(idCols[targetRow - 2][3] || '').trim() !== itemEx
     ) {
-      targetRow = lookup[matchKey];
+      targetRow = dateExLookup[itemDate + '|' + itemEx];
     }
 
     if (!targetRow) continue;
 
-    // 1. 寫入 F:J (第 6~10 欄：第 1~5 組次數)
+    // 1. 寫入 F:J (第 6~10 欄：未做或跳過的組別嚴格留白 '')
     if (Array.isArray(item.sets)) {
       const cleanSets = [0, 1, 2, 3, 4].map(function (idx) {
         const v = item.sets[idx];
         if (v === null || v === undefined || v === '') return '';
         const n = Number(v);
-        return Number.isFinite(n) && n >= 0 ? n : '';
+        return Number.isFinite(n) && n > 0 ? n : '';
       });
       logSheet.getRange(targetRow, 6, 1, 5).setValues([cleanSets]);
     }
 
-    // 2. 寫入 L:M (第 12~13 欄：完成狀態、備註) — 跳過第 11 欄 K 欄公式！
+    // 2. 寫入 L:M (第 12~13 欄：依使用者實際勾選之狀態寫入，跳過 K 欄公式！)
     const validStatuses = { '已完成': true, '調整／跳過': true, '未開始': true };
-    const statusVal = validStatuses[item.status] ? item.status : '未開始';
+    const currentSheetStatus = String(idCols[targetRow - 2][11] || '未開始').trim();
+    const statusVal = validStatuses[item.status] ? item.status : (validStatuses[currentSheetStatus] ? currentSheetStatus : '未開始');
     const noteVal = item.note !== undefined && item.note !== null ? String(item.note) : '';
     logSheet.getRange(targetRow, 12, 1, 2).setValues([[statusVal, noteVal]]);
 
@@ -242,6 +247,15 @@ function applyRowUpdates(ss, updates) {
   }
 
   return count;
+}
+
+function normalizeSheetDate(s) {
+  const str = String(s || '').trim();
+  const m = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  if (!m) return str;
+  const mm = ('0' + Number(m[2])).slice(-2);
+  const dd = ('0' + Number(m[3])).slice(-2);
+  return m[1] + '/' + mm + '/' + dd;
 }
 
 function constantTimeEquals(a, b) {
