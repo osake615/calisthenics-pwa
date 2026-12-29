@@ -6,6 +6,7 @@
 
 export const LAST_WORKOUT_KEY = 'lastWorkoutCompletedAt';
 export const GATE_SESSION_KEY = 'cali_pwa_v1_gate_confirmed';
+export const GATE_DECISION_KEY = 'cali_pwa_v1_gate_decision';
 
 const HOUR_MS = 3600 * 1000;
 const DAY_MS = 24 * HOUR_MS;

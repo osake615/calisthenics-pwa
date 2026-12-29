@@ -38,7 +38,8 @@ import { WorkoutStore, isPastHistoricalRow } from './sync.js';
 import {
   evaluateLandingGate,
   formatCountdownHHMMSS,
-  GATE_SESSION_KEY
+  GATE_SESSION_KEY,
+  GATE_DECISION_KEY
 } from './landing-gate.js';
 import { PluginHost, APP_VERSION, checkAndApplyPWAUpdate } from './plugin-host.js';
 import {
@@ -355,7 +356,20 @@ class CalisthenicsApp {
     const recovery = computeRecoveryStatus(this.store.rows, this.store.rowMeta);
     const warmupDoneCount = WARMUP_CHECKLIST.filter((w) => this.store.isWarmupChecked(session.key, w.id)).length;
 
-    let html = this.renderHeroHTML(session);
+    let html = '';
+    const gateState = this.getGateState();
+    if (this.getGateDecision() === 'undecided' && gateState.shouldShow && gateState.mode === 'train') {
+      html += `
+        <div class="undecided-bar" role="region" aria-label="今日課表決策">
+          <span class="undecided-bar-text">${escapeHTML(gateState.nextSession.week)}・${escapeHTML(gateState.nextSession.session)} 尚未開始</span>
+          <div class="undecided-bar-actions">
+            <button type="button" class="undecided-start-btn" data-action="undecided-start">開始</button>
+            <button type="button" class="undecided-postpone-btn" data-action="undecided-postpone">順延一天</button>
+          </div>
+        </div>
+      `;
+    }
+    html += this.renderHeroHTML(session);
     html += this.plugins.renderSlot('workout-top', { session, recovery });
 
     // 首次尚未綁定 Google 試算表提醒橫幅
@@ -749,6 +763,17 @@ class CalisthenicsApp {
     }
 
     switch (action) {
+      case 'undecided-start':
+        this.setGateDecision('train');
+        this.jumpToNextPendingSession(false);
+        this.renderWorkoutTab();
+        this.showToast('💪 開始訓練！');
+        break;
+      case 'undecided-postpone':
+        if (!this.isPostponing) {
+          this.openPostponeConfirm();
+        }
+        break;
       case 'go-sync':
         this.switchTab('program');
         break;
@@ -944,6 +969,9 @@ class CalisthenicsApp {
     }
 
     // 若本動作是從 0 組全新開始第 1 次打卡，確保先清空殘留的舊體感標籤！
+    if (this.getGateDecision() === 'undecided') {
+      this.setGateDecision('train');
+    }
     const hadAnyPriorCompletedSet = completedSets.some(Boolean) || row.sets.some((v) => v !== null && Number(v) > 0);
     let cleanFeelings = sanitizeFeelings(meta.feelings || []);
     let noteEditedManually = meta.noteEditedManually;
@@ -2009,6 +2037,21 @@ class CalisthenicsApp {
     if (backdrop) backdrop.classList.add('hidden');
   }
 
+  getGateDecision() {
+    try {
+      return sessionStorage.getItem(GATE_DECISION_KEY) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  setGateDecision(val) {
+    try {
+      if (val) sessionStorage.setItem(GATE_DECISION_KEY, val);
+      else sessionStorage.removeItem(GATE_DECISION_KEY);
+    } catch {}
+  }
+
   getGateState() {
     return evaluateLandingGate(this.store.rows, this.store.getLastWorkoutCompletedAt(), new Date());
   }
@@ -2109,11 +2152,13 @@ class CalisthenicsApp {
         <div class="gate-actions">
           <button type="button" id="btnGateTrainNow" class="gate-btn-primary">訓練</button>
           <button type="button" id="btnGatePostpone" class="gate-btn-secondary">順延一天</button>
+          <button type="button" id="btnGateBrowse" class="gate-btn-text">先進入介面看看（暫不決定）</button>
         </div>
       </div>
     `;
 
     overlay.querySelector('#btnGateTrainNow').addEventListener('click', () => {
+      this.setGateDecision('train');
       this.closeLandingGate(true);
       this.jumpToNextPendingSession(false);
       this.switchTab('workout');
@@ -2122,6 +2167,12 @@ class CalisthenicsApp {
     overlay.querySelector('#btnGatePostpone').addEventListener('click', () => {
       if (this.isPostponing) return;
       this.openPostponeConfirm();
+    });
+
+    overlay.querySelector('#btnGateBrowse').addEventListener('click', () => {
+      this.setGateDecision('undecided');
+      this.closeLandingGate(true);
+      this.switchTab('workout');
     });
   }
 
@@ -2145,6 +2196,7 @@ class CalisthenicsApp {
       this.closeGateConfirm();
     });
     content.querySelector('#btnConfirmForceEnter').addEventListener('click', () => {
+      this.setGateDecision('rest_entered');
       this.closeLandingGate(true);
       this.switchTab('workout');
     });
@@ -2197,8 +2249,14 @@ class CalisthenicsApp {
       try {
         const res = await this.store.postponeScheduleOneDay(new Date());
         this.isPostponing = false;
+        this.setGateDecision('');
+        try {
+          sessionStorage.removeItem(GATE_SESSION_KEY);
+        } catch {}
         this.closeGateConfirm();
         this.jumpToNextPendingSession(false);
+        const overlay = document.getElementById('landingGateOverlay');
+        if (overlay) overlay.classList.remove('hidden');
         this.renderLandingGate();
         this.startGateTick();
         this.showToast(`已順延至 ${res.newNextDate}`);
