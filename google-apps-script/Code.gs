@@ -89,6 +89,22 @@ function doPost(e) {
       }
     }
 
+    if (action === 'postpone') {
+      const lock = LockService.getScriptLock();
+      lock.waitLock(10000);
+      try {
+        const changes = Array.isArray(body.changes) ? body.changes : [];
+        const postponedCount = applyPostponeOneDay(ss, changes);
+        SpreadsheetApp.flush();
+        const fresh = readAllData(ss);
+        fresh.postponedCount = postponedCount;
+        fresh.newNextDate = String(body.newNextDate || '');
+        return jsonOutput(fresh);
+      } finally {
+        lock.releaseLock();
+      }
+    }
+
     return jsonOutput({ ok: false, error: '不支援的操作類型: ' + action });
   } catch (err) {
     return jsonOutput({
@@ -243,6 +259,74 @@ function applyRowUpdates(ss, updates) {
     const noteVal = item.note !== undefined && item.note !== null ? String(item.note) : '';
     logSheet.getRange(targetRow, 12, 1, 2).setValues([[statusVal, noteVal]]);
 
+    count++;
+  }
+
+  return count;
+}
+
+/**
+ * 順延未開始課表的日期（僅修改 C 欄「訓練日期」）：
+ * - 嚴格只寫入 L 欄為「未開始」的列，絕不覆寫「已完成」或「調整／跳過」的歷史紀錄
+ * - 絕不觸碰 F:J、K 欄 =SUM 公式與 L 欄下拉選單驗證
+ */
+function applyPostponeOneDay(ss, changes) {
+  if (!Array.isArray(changes) || !changes.length) return 0;
+  const logSheet = ss.getSheetByName(LOG_SHEET_NAME);
+  if (!logSheet) {
+    throw new Error('找不到分頁「' + LOG_SHEET_NAME + '」');
+  }
+
+  const lastRow = logSheet.getLastRow();
+  if (lastRow < 2) return 0;
+
+  const numRows = lastRow - 1;
+  const allCols = logSheet.getRange(2, 1, numRows, 12).getDisplayValues();
+
+  // 建立 (週次|次別|動作) -> rowNumber 對照表
+  const keyLookup = {};
+  for (let i = 0; i < numRows; i++) {
+    const key = [
+      String(allCols[i][0] || '').trim(),
+      String(allCols[i][1] || '').trim(),
+      String(allCols[i][3] || '').trim()
+    ].join('|');
+    keyLookup[key] = i + 2;
+  }
+
+  let count = 0;
+  for (let c = 0; c < changes.length; c++) {
+    const item = changes[c];
+    if (!item) continue;
+
+    const itemWeek = String(item.week || '').trim();
+    const itemSession = String(item.session || '').trim();
+    const itemEx = String(item.exercise || '').trim();
+    const newDateNorm = normalizeSheetDate(item.newDate);
+    if (!newDateNorm || !itemEx) continue;
+
+    let targetRow = Number(item.rowNumber);
+    if (
+      !Number.isInteger(targetRow) ||
+      targetRow < 2 ||
+      targetRow > lastRow ||
+      String(allCols[targetRow - 2][3] || '').trim() !== itemEx
+    ) {
+      targetRow = keyLookup[[itemWeek, itemSession, itemEx].join('|')];
+    }
+
+    if (!targetRow) continue;
+
+    // 強制安全檢查：L 欄（index 11）必須嚴格等於「未開始」
+    const currentStatus = String(allCols[targetRow - 2][11] || '').trim();
+    if (currentStatus !== '未開始') {
+      continue;
+    }
+
+    const parts = newDateNorm.split('/');
+    if (parts.length !== 3) continue;
+    const dateObj = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    logSheet.getRange(targetRow, 3).setValue(dateObj);
     count++;
   }
 

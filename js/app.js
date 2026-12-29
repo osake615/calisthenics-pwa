@@ -35,6 +35,11 @@ import {
 } from './timer-audio.js';
 
 import { WorkoutStore, isPastHistoricalRow } from './sync.js';
+import {
+  evaluateLandingGate,
+  formatCountdownHHMMSS,
+  GATE_SESSION_KEY
+} from './landing-gate.js';
 import { PluginHost, APP_VERSION, checkAndApplyPWAUpdate } from './plugin-host.js';
 import {
   renderCompletionRingSVG,
@@ -51,6 +56,8 @@ class CalisthenicsApp {
     this.chartFilter = 'ALL';
     this.selectedChartPoint = null;
     this.celebratedPRMap = {}; // 避免同一組數重複彈跳 PR
+    this.gateTickId = null;
+    this.isPostponing = false;
 
     this.store = new WorkoutStore(() => this.onStoreChanged());
     this.plugins = new PluginHost(this);
@@ -74,6 +81,35 @@ class CalisthenicsApp {
     this.bindGlobalEvents();
     this.updateSoundButtonUI();
     this.renderAll();
+
+    // 雙軌啟動判斷頁：同一分頁已確認進入過則不重複彈出
+    let gateConfirmed = false;
+    try {
+      gateConfirmed = sessionStorage.getItem(GATE_SESSION_KEY) === '1';
+    } catch {}
+
+    if (!gateConfirmed) {
+      this.openLandingGate();
+      // 若已綁定雲端且無待同步佇列，背景拉取最新課表並重新評估啟動頁
+      if (this.store.isConfigured() && navigator.onLine && this.store.getPendingSyncCount() === 0) {
+        this.store
+          .pullFromCloud()
+          .then(() => {
+            this.jumpToNextPendingSession(false);
+            if (!this.isGateHidden()) {
+              this.renderLandingGate();
+            }
+          })
+          .catch(() => {});
+      }
+    }
+
+    // 鎖屏回來立即校準啟動頁倒數時鐘
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && !this.isGateHidden()) {
+        this.tickLandingGate();
+      }
+    });
   }
 
   registerServiceWorker() {
@@ -135,7 +171,11 @@ class CalisthenicsApp {
       });
     });
 
-    // 頂部音效開關與同步膠囊
+    // 頂部返回今日狀態、音效開關與同步膠囊
+    document.getElementById('btnReturnGate').addEventListener('click', () => {
+      this.openLandingGate();
+    });
+
     document.getElementById('btnToggleSound').addEventListener('click', () => {
       soundFX.setEnabled(!soundFX.enabled);
       this.updateSoundButtonUI();
@@ -224,6 +264,12 @@ class CalisthenicsApp {
     document.getElementById('modalBackdrop').addEventListener('click', (e) => {
       if (e.target.id === 'modalBackdrop') {
         this.closeModal();
+      }
+    });
+
+    document.getElementById('gateConfirmBackdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'gateConfirmBackdrop' && !this.isPostponing) {
+        this.closeGateConfirm();
       }
     });
 
@@ -1304,6 +1350,7 @@ class CalisthenicsApp {
         // 檢查整堂課 4 個動作是否已全部完成
         const updatedSession = this.getSessions()[this.currentSessionIdx];
         if (updatedSession && updatedSession.isComplete) {
+          this.store.recordLastWorkoutCompletedAt();
           this.workoutTimer.finishSession(updatedSession.key);
           this.restTimer.skip();
           soundFX.playPRCelebration();
@@ -1920,6 +1967,255 @@ class CalisthenicsApp {
     if (badge) {
       badge.textContent = `待同步：${this.store.getPendingSyncCount()} 筆`;
     }
+  }
+
+  /* ==========================================================================
+     雙軌判斷「啟動判斷頁（Landing Gate）」
+     ========================================================================== */
+  isGateHidden() {
+    const overlay = document.getElementById('landingGateOverlay');
+    return !overlay || overlay.classList.contains('hidden');
+  }
+
+  openLandingGate() {
+    const overlay = document.getElementById('landingGateOverlay');
+    if (!overlay) return;
+    const state = this.getGateState();
+    if (!state.shouldShow) {
+      this.closeLandingGate(true);
+      this.showToast('目前沒有待執行的排定訓練日期');
+      return;
+    }
+    this.closeGateConfirm();
+    overlay.classList.remove('hidden');
+    this.renderLandingGate();
+    this.startGateTick();
+  }
+
+  closeLandingGate(markSessionConfirmed = true) {
+    this.stopGateTick();
+    this.closeGateConfirm();
+    const overlay = document.getElementById('landingGateOverlay');
+    if (overlay) overlay.classList.add('hidden');
+    if (markSessionConfirmed) {
+      try {
+        sessionStorage.setItem(GATE_SESSION_KEY, '1');
+      } catch {}
+    }
+  }
+
+  closeGateConfirm() {
+    const backdrop = document.getElementById('gateConfirmBackdrop');
+    if (backdrop) backdrop.classList.add('hidden');
+  }
+
+  getGateState() {
+    return evaluateLandingGate(this.store.rows, this.store.getLastWorkoutCompletedAt(), new Date());
+  }
+
+  startGateTick() {
+    this.stopGateTick();
+    this.gateTickId = window.setInterval(() => this.tickLandingGate(), 1000);
+  }
+
+  stopGateTick() {
+    if (this.gateTickId) {
+      clearInterval(this.gateTickId);
+      this.gateTickId = null;
+    }
+  }
+
+  tickLandingGate() {
+    if (this.isGateHidden()) {
+      this.stopGateTick();
+      return;
+    }
+    const state = this.getGateState();
+    if (!state.shouldShow) {
+      this.closeLandingGate(true);
+      return;
+    }
+
+    // 如果模式改變（例如 48 小時剛滿或跨過午夜），立即重繪整張啟動卡
+    if (state.mode !== this.currentGateMode || (state.mode === 'rest' && state.countdownReason !== this.currentGateReason)) {
+      this.renderLandingGate();
+      return;
+    }
+
+    if (state.mode === 'rest') {
+      const clockEl = document.getElementById('gateClockDigits');
+      const subEl = document.getElementById('gateClockSub');
+      const fillEl = document.getElementById('gateProgressFill');
+      if (clockEl) clockEl.textContent = formatCountdownHHMMSS(state.remainingMs);
+      if (subEl) subEl.textContent = state.subText;
+      if (fillEl && state.recoveryPct !== null) {
+        fillEl.style.width = `${state.recoveryPct}%`;
+      }
+    }
+  }
+
+  renderLandingGate() {
+    const overlay = document.getElementById('landingGateOverlay');
+    if (!overlay) return;
+    const state = this.getGateState();
+
+    if (!state.shouldShow) {
+      this.closeLandingGate(true);
+      return;
+    }
+
+    this.currentGateMode = state.mode;
+    this.currentGateReason = state.countdownReason || null;
+
+    if (state.mode === 'rest') {
+      const progressBarHTML =
+        state.countdownReason === 'recovery48h' && state.recoveryPct !== null
+          ? `<div class="gate-progress-track"><div id="gateProgressFill" class="gate-progress-fill" style="width:${state.recoveryPct}%"></div></div>`
+          : '';
+
+      overlay.innerHTML = `
+        <div class="gate-card">
+          <div class="gate-mode-pill rest">RECOVERY MODE</div>
+          <h2 class="gate-title">${escapeHTML(state.title)}</h2>
+          <div class="gate-subtitle">${escapeHTML(state.nextSession.week)}・${escapeHTML(state.nextSession.session)}</div>
+
+          <div class="gate-clock-box">
+            <div id="gateClockDigits" class="gate-clock-digits">${escapeHTML(state.countdownText)}</div>
+            <div id="gateClockSub" class="gate-clock-sub">${escapeHTML(state.subText)}</div>
+            ${progressBarHTML}
+          </div>
+
+          <div class="gate-actions">
+            <button type="button" id="btnGateContinue" class="gate-btn-ghost">繼續</button>
+          </div>
+        </div>
+      `;
+
+      overlay.querySelector('#btnGateContinue').addEventListener('click', () => {
+        this.openRestContinueConfirm();
+      });
+      return;
+    }
+
+    // 介面 2：訓練日頁面
+    overlay.innerHTML = `
+      <div class="gate-card">
+        <div class="gate-mode-pill ${state.isOverdue ? 'overdue' : 'train'}">
+          ${state.isOverdue ? 'CATCH-UP DAY' : 'TRAINING DAY'}
+        </div>
+        <h2 class="gate-title">${escapeHTML(state.title)}</h2>
+        <div class="gate-subtitle">${escapeHTML(state.subtitle)}</div>
+
+        <div class="gate-actions">
+          <button type="button" id="btnGateTrainNow" class="gate-btn-primary">訓練</button>
+          <button type="button" id="btnGatePostpone" class="gate-btn-secondary">順延一天</button>
+        </div>
+      </div>
+    `;
+
+    overlay.querySelector('#btnGateTrainNow').addEventListener('click', () => {
+      this.closeLandingGate(true);
+      this.jumpToNextPendingSession(false);
+      this.switchTab('workout');
+    });
+
+    overlay.querySelector('#btnGatePostpone').addEventListener('click', () => {
+      if (this.isPostponing) return;
+      this.openPostponeConfirm();
+    });
+  }
+
+  openRestContinueConfirm() {
+    const state = this.getGateState();
+    const backdrop = document.getElementById('gateConfirmBackdrop');
+    const content = document.getElementById('gateConfirmContent');
+    if (!backdrop || !content) return;
+
+    content.innerHTML = `
+      <div class="sheet-handle-bar"></div>
+      <h3 class="gate-confirm-title">你確定嗎？</h3>
+      <p class="gate-confirm-body">${escapeHTML(state.confirmMessage || '確定要提前進入主介面嗎？')}</p>
+      <div class="gate-confirm-actions">
+        <button type="button" id="btnConfirmStayRest" class="gate-btn-secondary">再休息一下</button>
+        <button type="button" id="btnConfirmForceEnter" class="gate-btn-primary">確認進入</button>
+      </div>
+    `;
+
+    content.querySelector('#btnConfirmStayRest').addEventListener('click', () => {
+      this.closeGateConfirm();
+    });
+    content.querySelector('#btnConfirmForceEnter').addEventListener('click', () => {
+      this.closeLandingGate(true);
+      this.switchTab('workout');
+    });
+
+    backdrop.classList.remove('hidden');
+  }
+
+  openPostponeConfirm() {
+    const state = this.getGateState();
+    const backdrop = document.getElementById('gateConfirmBackdrop');
+    const content = document.getElementById('gateConfirmContent');
+    if (!backdrop || !content || state.mode !== 'train') return;
+
+    const newDateText = state.postponeNewDate;
+
+    content.innerHTML = `
+      <div class="sheet-handle-bar"></div>
+      <h3 class="gate-confirm-title">確定要順延一天嗎？</h3>
+      <p class="gate-confirm-body">
+        確定將今日及後續所有未完成訓練都順延 1 天嗎？${
+          state.isOverdue ? '<br>（偵測到已逾期，將以「今天 + 1 天」重新對齊並維持 1 休 1 練）' : ''
+        }<br>新日期：<strong>${escapeHTML(newDateText)}</strong>
+      </p>
+      <div class="gate-confirm-actions">
+        <button type="button" id="btnPostponeCancel" class="gate-btn-secondary">取消</button>
+        <button type="button" id="btnPostponeConfirm" class="gate-btn-primary">確認順延</button>
+      </div>
+    `;
+
+    const cancelBtn = content.querySelector('#btnPostponeCancel');
+    const confirmBtn = content.querySelector('#btnPostponeConfirm');
+
+    cancelBtn.addEventListener('click', () => {
+      if (!this.isPostponing) this.closeGateConfirm();
+    });
+
+    confirmBtn.addEventListener('click', async () => {
+      if (this.isPostponing) return;
+      this.isPostponing = true;
+      cancelBtn.disabled = true;
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = '更新中…';
+
+      const gatePostponeBtn = document.getElementById('btnGatePostpone');
+      if (gatePostponeBtn) {
+        gatePostponeBtn.disabled = true;
+        gatePostponeBtn.textContent = '順延更新中…';
+      }
+
+      try {
+        const res = await this.store.postponeScheduleOneDay(new Date());
+        this.isPostponing = false;
+        this.closeGateConfirm();
+        this.jumpToNextPendingSession(false);
+        this.renderLandingGate();
+        this.startGateTick();
+        this.showToast(`已順延至 ${res.newNextDate}`);
+      } catch (err) {
+        this.isPostponing = false;
+        cancelBtn.disabled = false;
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = '確認順延';
+        if (gatePostponeBtn) {
+          gatePostponeBtn.disabled = false;
+          gatePostponeBtn.textContent = '順延一天';
+        }
+        this.showToast(`⚠️ ${err.message || '順延失敗，請稍後再試'}`);
+      }
+    });
+
+    backdrop.classList.remove('hidden');
   }
 
   showToast(message, type = 'normal') {

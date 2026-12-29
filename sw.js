@@ -3,13 +3,14 @@
  * 確保在無網路／健身房訊號死角也能秒開 iPhone 主畫面 App，並將雲端同步請求直通網路。
  */
 
-const CACHE_NAME = 'calisthenics-pwa-v2.2.0';
+const CACHE_NAME = 'calisthenics-pwa-v2.3.0';
 const APP_SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './manifest.webmanifest',
   './js/app.js',
+  './js/landing-gate.js',
   './js/plugin-host.js',
   './js/template-data.js',
   './js/overload-engine.js',

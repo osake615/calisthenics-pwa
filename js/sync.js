@@ -10,6 +10,7 @@
 
 import { generateCleanTemplateRows, RIR_OPTIONS, FEELING_CHIPS, sanitizeFeelings } from './template-data.js';
 import { getRowKey, sumSets, parseSheetDate } from './overload-engine.js';
+import { LAST_WORKOUT_KEY, formatUTC8Iso, computePostponePlan } from './landing-gate.js';
 
 const STORAGE_KEYS = {
   ROWS: 'cali_pwa_v1_rows',
@@ -292,6 +293,84 @@ export class WorkoutStore {
 
     this._notify();
     return target;
+  }
+
+  getLastWorkoutCompletedAt() {
+    try {
+      return localStorage.getItem(LAST_WORKOUT_KEY) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  recordLastWorkoutCompletedAt(now = new Date()) {
+    const iso = formatUTC8Iso(now);
+    try {
+      localStorage.setItem(LAST_WORKOUT_KEY, iso);
+    } catch {}
+    return iso;
+  }
+
+  /**
+   * 將「未開始」且 >= 下一個未完成訓練日的課表順延一天（逾期則以今天+1重新對齊 1 休 1 練）
+   * - 已綁定試算表時：呼叫 Apps Script action: 'postpone'（僅更新 C 欄日期，絕不動 K 欄公式與 L 欄驗證）
+   * - 離線未綁定時：直接更新本機 rows 並寫入 localStorage
+   */
+  async postponeScheduleOneDay(now = new Date()) {
+    const plan = computePostponePlan(this.rows, now);
+    if (!plan.changes.length || !plan.newNextDate) {
+      throw new Error('找不到可順延的未開始訓練課表');
+    }
+
+    if (this.isConfigured()) {
+      this.isSyncing = true;
+      this.config.lastError = '';
+      this._notify();
+      try {
+        const res = await this._postToGAS({
+          action: 'postpone',
+          changes: plan.changes,
+          newNextDate: plan.newNextDate
+        });
+        this._applyCloudSnapshot(res);
+        this.config.lastSyncAt = new Date().toISOString();
+        this.config.lastError = '';
+        this._saveJSON(STORAGE_KEYS.CONFIG, this.config);
+        return {
+          newNextDate: res.newNextDate || plan.newNextDate,
+          updatedCount: res.postponedCount ?? plan.changes.length,
+          cloudSynced: true
+        };
+      } catch (err) {
+        const msg = err && err.message ? err.message : '順延更新失敗';
+        if (/不支援的操作類型.*postpone/.test(msg)) {
+          throw new Error('雲端 Apps Script 尚未更新：請先將最新版 Code.gs 貼上並部署新版本，再點「順延一天」。');
+        }
+        this.config.lastError = msg;
+        this._saveJSON(STORAGE_KEYS.CONFIG, this.config);
+        throw err;
+      } finally {
+        this.isSyncing = false;
+        this._notify();
+      }
+    }
+
+    // 純離線未綁定模式
+    const changeMap = new Map(
+      plan.changes.map((c) => [`${c.week}|${c.session}|${c.exercise}`, c.newDate])
+    );
+    this.rows = this.rows.map((r) => {
+      if (String(r.status || '').trim() !== '未開始') return r;
+      const newDate = changeMap.get(getRowKey(r));
+      return newDate ? { ...r, date: newDate } : r;
+    });
+    this._saveJSON(STORAGE_KEYS.ROWS, this.rows);
+    this._notify();
+    return {
+      newNextDate: plan.newNextDate,
+      updatedCount: plan.changes.length,
+      cloudSynced: false
+    };
   }
 
   _scheduleAutoSync() {

@@ -28,6 +28,7 @@
         <span id="workoutStopwatchChip" class="stopwatch-chip hidden" title="本次訓練總耗時">⏱ 00:00</span>
       </div>
       <div class="header-actions">
+        <button type="button" id="btnReturnGate" class="gate-return-btn" title="返回今日狀態" aria-label="返回今日狀態">今日狀態</button>
         <button type="button" id="btnToggleSound" class="icon-pill-btn" aria-label="切換提示音">🔊</button>
         <button type="button" id="btnSyncBadge" class="sync-pill" data-state="local">
           <span class="sync-dot"></span>
@@ -154,6 +155,14 @@
       <div class="sheet-handle-bar"></div>
       <div id="modalContent"></div>
     </div>
+  </div>
+
+  <!-- 啟動判斷頁（Landing Gate）：雙軌判斷休息修復倒數 / 訓練日決策 -->
+  <div id="landingGateOverlay" class="landing-gate hidden" role="dialog" aria-modal="true" aria-label="今日訓練狀態判斷"></div>
+
+  <!-- 啟動判斷頁二次確認彈窗 -->
+  <div id="gateConfirmBackdrop" class="sheet-backdrop gate-confirm-backdrop hidden">
+    <div class="bottom-sheet gate-confirm-sheet" id="gateConfirmContent" role="dialog" aria-modal="true"></div>
   </div>
 
   <!-- 輕量提示吐司 (Toast) -->

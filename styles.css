@@ -2298,3 +2298,218 @@ details > summary::-webkit-details-marker {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ==========================================================================
+   啟動判斷頁（Landing Gate）與返回今日狀態按鈕
+   ========================================================================== */
+.gate-return-btn {
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(163, 230, 53, 0.1);
+  border: 1px solid rgba(163, 230, 53, 0.28);
+  color: var(--lime);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.landing-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--safe-top) + 24px) 20px calc(var(--safe-bottom) + 28px);
+  background:
+    radial-gradient(60vmax 60vmax at 50% 10%, rgba(163, 230, 53, 0.14), transparent 60%),
+    radial-gradient(48vmax 48vmax at 85% 92%, rgba(56, 189, 248, 0.12), transparent 62%),
+    var(--bg-deep);
+  overflow-y: auto;
+  animation: fadeIn 0.28s ease;
+}
+
+.gate-card {
+  width: 100%;
+  max-width: 440px;
+  padding: 30px 24px 26px;
+  border-radius: 30px;
+  background: rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 28px 70px -20px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  text-align: center;
+}
+
+.gate-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  margin-bottom: 18px;
+}
+
+.gate-mode-pill.rest {
+  background: rgba(56, 189, 248, 0.13);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: var(--volt-blue);
+}
+
+.gate-mode-pill.train {
+  background: rgba(163, 230, 53, 0.14);
+  border: 1px solid rgba(163, 230, 53, 0.4);
+  color: var(--lime);
+}
+
+.gate-mode-pill.overdue {
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  color: var(--accent-amber);
+}
+
+.gate-title {
+  margin: 0;
+  font-size: 1.55rem;
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  line-height: 1.25;
+}
+
+.gate-subtitle {
+  margin-top: 10px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.gate-clock-box {
+  margin: 26px 0 22px;
+  padding: 22px 16px;
+  border-radius: 22px;
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.gate-clock-digits {
+  font-size: 3.15rem;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+.gate-clock-sub {
+  margin-top: 10px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--volt-blue);
+  font-variant-numeric: tabular-nums;
+}
+
+.gate-progress-track {
+  margin-top: 16px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.gate-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--volt-blue), var(--lime));
+  transition: width 0.5s var(--ease-out);
+}
+
+.gate-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.gate-btn-primary {
+  width: 100%;
+  min-height: 54px;
+  padding: 14px 18px;
+  border-radius: 18px;
+  background: var(--lime);
+  color: #0b0d10;
+  font-size: 1rem;
+  font-weight: 900;
+  letter-spacing: -0.01em;
+  box-shadow: var(--glow-lime);
+}
+
+.gate-btn-secondary {
+  width: 100%;
+  min-height: 50px;
+  padding: 12px 18px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-primary);
+  font-size: 0.92rem;
+  font-weight: 800;
+}
+
+.gate-btn-ghost {
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.gate-confirm-backdrop {
+  z-index: 105;
+}
+
+.gate-confirm-title {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.gate-confirm-body {
+  margin: 10px 0 20px;
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+
+.gate-confirm-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+@media (max-width: 380px) {
+  .gate-card {
+    padding: 24px 18px 22px;
+  }
+  .gate-clock-digits {
+    font-size: 2.6rem;
+  }
+  .gate-return-btn {
+    padding: 0 9px;
+    font-size: 0.68rem;
+  }
+}
