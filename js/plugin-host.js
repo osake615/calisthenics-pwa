@@ -8,7 +8,7 @@
 
 import { sumSets } from './overload-engine.js';
 
-export const APP_VERSION = '2.3.1';
+export const APP_VERSION = '2.4.0';
 const PLUGIN_STATE_KEY = 'cali_pwa_v1_plugins_state';
 const PLUGIN_DATA_PREFIX = 'cali_pwa_v1_pdata_';
 const CUSTOM_PLUGINS_KEY = 'cali_pwa_v1_custom_packs';

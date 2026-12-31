@@ -322,6 +322,9 @@ export function computeAnalytics(allRows) {
       exercise: ex,
       totalReps: 0,
       activeCount: 0,
+      completedReps: 0,
+      completedSessions: 0,
+      skippedCount: 0,
       avgReps: 0,
       bestSet: 0,
       bestVolume: 0,
@@ -338,11 +341,20 @@ export function computeAnalytics(allRows) {
     const exStat = perExercise[r.exercise];
     if (!exStat) continue;
 
+    if (r.status === '調整／跳過') {
+      exStat.skippedCount += 1;
+    }
+
     if (vol > 0) {
       exStat.totalReps += vol;
       exStat.activeCount += 1;
       if (r.date) uniqueActiveDates.add(r.date);
       uniqueActiveSessions.add(`${r.week}|${r.session}`);
+
+      if (r.status === '已完成') {
+        exStat.completedReps += vol;
+        exStat.completedSessions += 1;
+      }
 
       const nums = r.sets.map(Number).filter((n) => Number.isFinite(n) && n > 0);
       const maxSet = nums.length ? Math.max(...nums) : vol;
@@ -369,7 +381,8 @@ export function computeAnalytics(allRows) {
   for (const ex of EXERCISE_ORDER) {
     const st = perExercise[ex];
     grandTotalReps += st.totalReps;
-    st.avgReps = st.activeCount > 0 ? st.totalReps / st.activeCount : 0;
+    // 平均每次完成次數：僅納入「完成狀態 === 已完成」且總次數 > 0 的列，排除「調整／跳過」
+    st.avgReps = st.completedSessions > 0 ? st.completedReps / st.completedSessions : 0;
   }
 
   const pendingCount = Math.max(0, totalScheduled - completedCount - adjustedCount);
@@ -462,6 +475,229 @@ export function formatShortDate(dateStr) {
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
   return `${mm}/${dd}（${days[d.getDay()]}）`;
+}
+
+/**
+ * 倒三角背肌 3 階段路線追蹤（僅採計「正手引體向上」且「完成狀態 === 已完成」的紀錄）
+ */
+export function computeVTaperRoadmap(allRows = []) {
+  const stages = [
+    {
+      stage: 1,
+      name: '階段 1：打地基',
+      spec: '5×3（15 下）或 4×4–5（16–20 下）',
+      targetReps: 15,
+      hitCheck: (vol, sets) =>
+        vol >= 15 && (sets.filter((n) => n >= 3).length >= 5 || sets.filter((n) => n >= 4).length >= 4 || vol >= 16)
+    },
+    {
+      stage: 2,
+      name: '階段 2：長寬度',
+      spec: '4×6–8（單次 24–32 下）',
+      targetReps: 24,
+      hitCheck: (vol, sets) => vol >= 24 && (sets.filter((n) => n >= 6).length >= 4 || vol >= 24)
+    },
+    {
+      stage: 3,
+      name: '階段 3：負重暴衝',
+      spec: '4×8–10（單次 32–40 下）',
+      targetReps: 32,
+      hitCheck: (vol, sets) => vol >= 32 && (sets.filter((n) => n >= 8).length >= 4 || vol >= 32)
+    }
+  ];
+
+  const completed = [...allRows]
+    .filter((r) => r.exercise === '正手引體向上' && r.status === '已完成')
+    .sort((a, b) => (Number(a.rowNumber) || 0) - (Number(b.rowNumber) || 0))
+    .map((r) => {
+      const sets = (r.sets || [])
+        .map(Number)
+        .filter((n) => Number.isFinite(n) && n > 0);
+      const vol = sumSets(sets) || Number(r.total) || 0;
+      return { row: r, sets, vol };
+    })
+    .filter((x) => x.vol > 0);
+
+  const bestVolume = completed.length ? Math.max(...completed.map((x) => x.vol)) : 0;
+  const bestSet = completed.length ? Math.max(...completed.flatMap((x) => x.sets), 0) : 0;
+  const recent3 = completed.slice(-3);
+  const recent3Avg = recent3.length ? recent3.reduce((a, x) => a + x.vol, 0) / recent3.length : 0;
+  const recent2 = completed.slice(-2);
+
+  const evaluatedStages = stages.map((st) => {
+    const recent2Hits = recent2.filter((x) => st.hitCheck(x.vol, x.sets)).length;
+    const everHitCount = completed.filter((x) => st.hitCheck(x.vol, x.sets)).length;
+    const mastered = recent2.length >= 2 && recent2Hits === 2;
+    return {
+      stage: st.stage,
+      name: st.name,
+      spec: st.spec,
+      targetReps: st.targetReps,
+      recent2Hits,
+      everHitCount,
+      mastered
+    };
+  });
+
+  // 判定目前正在挑戰的階段（依序找到第一個尚未「近 2 次穩定達成」的階段）
+  let currentStageIdx = evaluatedStages.findIndex((s) => !s.mastered);
+  const allMastered = currentStageIdx === -1;
+  if (allMastered) currentStageIdx = 2;
+
+  const activeStage = evaluatedStages[currentStageIdx];
+  const refReps = Math.max(recent3Avg, bestVolume * 0.9);
+  const progressPct = allMastered
+    ? 100
+    : Math.min(100, Math.round((Math.min(bestVolume, activeStage.targetReps) / activeStage.targetReps) * 100));
+  const remainingReps = allMastered ? 0 : Math.max(0, activeStage.targetReps - bestVolume);
+
+  return {
+    stages: evaluatedStages,
+    currentStage: activeStage.stage,
+    currentStageName: allMastered ? '階段 3 已穩定解鎖負重' : activeStage.name,
+    nextMilestoneSpec: activeStage.spec,
+    nextTargetReps: activeStage.targetReps,
+    progressPct,
+    refReps,
+    bestVolume,
+    bestSet,
+    recent3Avg,
+    recent2Hits: activeStage.recent2Hits,
+    recent2Total: recent2.length,
+    completedSessions: completed.length,
+    remainingReps,
+    unlockedWeighted: evaluatedStages[2].mastered,
+    unlockMessage: evaluatedStages[2].mastered
+      ? '🎒 已解鎖進階里程碑：可背 5–10kg 背包進階負重引體！'
+      : ''
+  };
+}
+
+/**
+ * 每週體重／腰圍均值與趨勢計算（輔助判斷乾淨增肌盈餘：每週約 +0.15～+0.25 kg 或體重持平、腰圍穩定）
+ */
+export function computeBodyMetricsSummary(entries = [], now = new Date()) {
+  const valid = (Array.isArray(entries) ? entries : [])
+    .filter((e) => e && e.date && Number.isFinite(Number(e.weightKg)) && Number(e.weightKg) > 0)
+    .map((e) => {
+      const m = String(e.date).trim().match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+      const normDate = m
+        ? `${m[1]}/${String(Number(m[2])).padStart(2, '0')}/${String(Number(m[3])).padStart(2, '0')}`
+        : String(e.date).trim();
+      const waist = e.waistCm !== null && e.waistCm !== undefined && e.waistCm !== '' && Number.isFinite(Number(e.waistCm)) && Number(e.waistCm) > 0
+        ? Number(e.waistCm)
+        : null;
+      return {
+        date: normDate,
+        weightKg: Number(e.weightKg),
+        waistCm: waist
+      };
+    })
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  if (!valid.length) {
+    return {
+      count: 0,
+      entries: [],
+      latest: null,
+      thisWeekAvgWeight: null,
+      lastWeekAvgWeight: null,
+      weightDelta: null,
+      compareLabel: '',
+      thisWeekAvgWaist: null,
+      lastWeekAvgWaist: null,
+      waistDelta: null,
+      guidance: '尚未記錄空腹體重，建議固定早上起床排空後量測 1–2 次追蹤增肌速度。'
+    };
+  }
+
+  // 以 UTC+8 當天午夜為基準劃分近 7 天（本週）與前 7 天（上週）
+  const utc8Now = new Date(now.getTime() + 8 * 3600 * 1000);
+  const todayUtcMs = Date.UTC(utc8Now.getUTCFullYear(), utc8Now.getUTCMonth(), utc8Now.getUTCDate());
+  const toUtcDayMs = (dateStr) => {
+    const [y, m, d] = dateStr.split('/').map(Number);
+    return Date.UTC(y, m - 1, d);
+  };
+  const avgOf = (arr) =>
+    arr.length ? Number((arr.reduce((s, v) => s + v, 0) / arr.length).toFixed(2)) : null;
+
+  const thisWeek = [];
+  const lastWeek = [];
+  for (const e of valid) {
+    const diffDays = Math.floor((todayUtcMs - toUtcDayMs(e.date)) / (24 * 3600 * 1000));
+    if (diffDays >= 0 && diffDays <= 6) thisWeek.push(e);
+    else if (diffDays >= 7 && diffDays <= 13) lastWeek.push(e);
+  }
+
+  const latest = valid[valid.length - 1];
+  let thisWeekAvgWeight = avgOf(thisWeek.map((e) => e.weightKg));
+  let lastWeekAvgWeight = avgOf(lastWeek.map((e) => e.weightKg));
+  let compareLabel = '本週均值 vs. 上週';
+
+  if (thisWeekAvgWeight === null) {
+    thisWeekAvgWeight = latest.weightKg;
+    compareLabel = '最新體重 vs. 前次';
+  }
+  if (lastWeekAvgWeight === null) {
+    const earlier = valid.filter((e) => e.date < (thisWeek.length ? thisWeek[0].date : latest.date));
+    if (earlier.length) {
+      lastWeekAvgWeight = earlier[earlier.length - 1].weightKg;
+      compareLabel = thisWeek.length ? '本週均值 vs. 前次紀錄' : '最新體重 vs. 前次紀錄';
+    }
+  }
+
+  const weightDelta =
+    thisWeekAvgWeight !== null && lastWeekAvgWeight !== null
+      ? Number((thisWeekAvgWeight - lastWeekAvgWeight).toFixed(2))
+      : null;
+
+  const thisWaists = thisWeek.map((e) => e.waistCm).filter((v) => v !== null);
+  const lastWaists = lastWeek.map((e) => e.waistCm).filter((v) => v !== null);
+  let thisWeekAvgWaist = avgOf(thisWaists);
+  let lastWeekAvgWaist = avgOf(lastWaists);
+  if (thisWeekAvgWaist === null && latest.waistCm !== null) {
+    thisWeekAvgWaist = latest.waistCm;
+  }
+  if (lastWeekAvgWaist === null && thisWeekAvgWaist !== null) {
+    const refDate = thisWaists.length ? thisWeek[0].date : latest.date;
+    const earlierWaists = valid.filter((e) => e.date < refDate && e.waistCm !== null);
+    if (earlierWaists.length) lastWeekAvgWaist = earlierWaists[earlierWaists.length - 1].waistCm;
+  }
+  const waistDelta =
+    thisWeekAvgWaist !== null && lastWeekAvgWaist !== null
+      ? Number((thisWeekAvgWaist - lastWeekAvgWaist).toFixed(1))
+      : null;
+
+  let guidance = '繼續維持紀錄，滿兩週後將自動對比增肌速率（理想約 +0.15～+0.25 kg／週）。';
+  if (weightDelta !== null) {
+    if (weightDelta >= 0.1 && weightDelta <= 0.3) {
+      guidance = '🎯 節奏極佳：處於理想乾淨增肌區間（每週 +0.15～+0.25 kg 左右）。';
+    } else if (weightDelta > 0.3) {
+      guidance = '⚠️ 增重偏快：留意腰圍是否同步增加，可微調碳水避免囤脂。';
+    } else if (weightDelta > -0.15 && weightDelta < 0.1) {
+      if (waistDelta !== null && waistDelta <= 0) {
+        guidance = '✨ 體態重組訊號：體重持平但腰圍穩定／變細，肌肉量可能正穩步上升！';
+      } else {
+        guidance = '體重持平：若目標增肌，每日可適度多補充約 100–200 大卡優質蛋白與碳水。';
+      }
+    } else {
+      guidance = '體重微幅下滑：確認蛋白質（1.6–2.2 g/kg）與總熱量是否充足。';
+    }
+  }
+
+  return {
+    count: valid.length,
+    entries: [...valid].reverse(),
+    latest,
+    thisWeekAvgWeight,
+    lastWeekAvgWeight,
+    weightDelta,
+    compareLabel,
+    thisWeekAvgWaist,
+    lastWeekAvgWaist,
+    waistDelta,
+    guidance
+  };
 }
 
 function padToFive(arr) {

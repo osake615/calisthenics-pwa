@@ -91,6 +91,12 @@ class SoundSynthesizer {
     this.playTone(1174.66, 0.30, 'sine', 0.30, 0.70);
   }
 
+  playDeadHangComplete() {
+    // 輕柔雙音收尾提示（自然垂吊完成）
+    this.playTone(587.33, 0.18, 'sine', 0.20, 0);    // D5
+    this.playTone(880, 0.32, 'sine', 0.22, 0.20);    // A5
+  }
+
   playTempoCue(kind) {
     if (kind === 'eccentric') {
       this.playTone(392, 0.09, 'sine', 0.16, 0); // G4 低沉下放節拍
@@ -482,6 +488,92 @@ export class WorkoutDurationTracker {
       return raw ? JSON.parse(raw) : null;
     } catch {
       return null;
+    }
+  }
+}
+
+/**
+ * Dead Hang 自然垂吊收尾計時器（復用防鎖屏掉秒時間戳與 Wake Lock）
+ */
+export class DeadHangTimerController {
+  constructor(onTick, onComplete) {
+    this.onTick = onTick;
+    this.onComplete = onComplete;
+    this.intervalId = null;
+    this.endTime = null;
+    this.durationSec = 25;
+    this.rowKey = null;
+    this.lastPipSec = null;
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && this.endTime) {
+        this._tick();
+      }
+    });
+  }
+
+  isRunning(rowKey = null) {
+    if (!this.endTime) return false;
+    return rowKey === null ? true : this.rowKey === rowKey;
+  }
+
+  start(seconds = 25, rowKey = '') {
+    this.stop(false);
+    this.durationSec = Number(seconds) || 25;
+    this.rowKey = rowKey;
+    this.endTime = Date.now() + this.durationSec * 1000;
+    this.lastPipSec = null;
+    wakeLock.acquire();
+    this.intervalId = window.setInterval(() => this._tick(), 150);
+    this._tick();
+  }
+
+  stop(emit = true) {
+    if (this.intervalId) {
+      clearInterval(this.intervalId);
+      this.intervalId = null;
+    }
+    const prevKey = this.rowKey;
+    this.endTime = null;
+    this.rowKey = null;
+    this.lastPipSec = null;
+    if (emit && this.onTick) {
+      this.onTick({ active: false, rowKey: prevKey, remainingSec: 0, durationSec: this.durationSec });
+    }
+  }
+
+  _tick() {
+    if (!this.endTime) return;
+    const remainingMs = this.endTime - Date.now();
+    const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
+
+    if (remainingSec > 0 && remainingSec <= 3 && this.lastPipSec !== remainingSec) {
+      this.lastPipSec = remainingSec;
+      soundFX.playCountdownPip();
+    }
+
+    if (remainingMs <= 0) {
+      const doneSec = this.durationSec;
+      const doneKey = this.rowKey;
+      this.stop(false);
+      soundFX.playDeadHangComplete();
+      if (this.onTick) {
+        this.onTick({ active: false, rowKey: doneKey, remainingSec: 0, durationSec: doneSec, justCompleted: true });
+      }
+      if (this.onComplete) {
+        this.onComplete(doneSec, doneKey);
+      }
+      return;
+    }
+
+    if (this.onTick) {
+      this.onTick({
+        active: true,
+        rowKey: this.rowKey,
+        remainingSec,
+        durationSec: this.durationSec,
+        progress: Math.max(0, Math.min(1, remainingMs / (this.durationSec * 1000)))
+      });
     }
   }
 }

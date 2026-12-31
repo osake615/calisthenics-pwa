@@ -105,6 +105,19 @@ function doPost(e) {
       }
     }
 
+    if (action === 'syncBodyMetrics') {
+      const lock = LockService.getScriptLock();
+      lock.waitLock(10000);
+      try {
+        const metrics = Array.isArray(body.metrics) ? body.metrics : [];
+        const savedCount = saveBodyMetricsSheet(ss, metrics);
+        SpreadsheetApp.flush();
+        return jsonOutput({ ok: true, savedCount: savedCount });
+      } finally {
+        lock.releaseLock();
+      }
+    }
+
     return jsonOutput({ ok: false, error: '不支援的操作類型: ' + action });
   } catch (err) {
     return jsonOutput({
@@ -331,6 +344,34 @@ function applyPostponeOneDay(ss, changes) {
   }
 
   return count;
+}
+
+/**
+ * 選擇性將「體態紀錄（體重／腰圍）」寫入獨立新分頁，絕不更動「8週進度總覽」與「訓練紀錄表」
+ */
+function saveBodyMetricsSheet(ss, metrics) {
+  var sheetName = '體態紀錄';
+  var sheet = ss.getSheetByName(sheetName);
+  if (!sheet) {
+    sheet = ss.insertSheet(sheetName);
+  }
+  sheet.clearContents();
+  sheet.getRange(1, 1, 1, 3).setValues([['日期', '早上空腹體重 (kg)', '腰圍 (cm)']]);
+  var rows = [];
+  for (var i = 0; i < metrics.length; i++) {
+    var m = metrics[i];
+    if (!m || !m.date) continue;
+    var w = Number(m.weightKg);
+    if (!Number.isFinite(w) || w <= 0) continue;
+    var waist = m.waistCm !== null && m.waistCm !== undefined && m.waistCm !== '' && Number.isFinite(Number(m.waistCm)) && Number(m.waistCm) > 0
+      ? Number(m.waistCm)
+      : '';
+    rows.push([normalizeSheetDate(m.date), w, waist]);
+  }
+  if (rows.length > 0) {
+    sheet.getRange(2, 1, rows.length, 3).setValues(rows);
+  }
+  return rows.length;
 }
 
 function normalizeSheetDate(s) {

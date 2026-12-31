@@ -21,6 +21,8 @@ import {
   detectExercisePR,
   computeRecoveryStatus,
   computeAnalytics,
+  computeVTaperRoadmap,
+  computeBodyMetricsSummary,
   groupRowsBySession,
   getRowKey,
   formatShortDate
@@ -31,10 +33,11 @@ import {
   RestTimerController,
   TempoPacerController,
   WorkoutDurationTracker,
+  DeadHangTimerController,
   formatMMSS
 } from './timer-audio.js';
 
-import { WorkoutStore, isPastHistoricalRow } from './sync.js';
+import { WorkoutStore, isPastHistoricalRow, getTodaySheetDateStr } from './sync.js';
 import {
   evaluateLandingGate,
   formatCountdownHHMMSS,
@@ -59,6 +62,9 @@ class CalisthenicsApp {
     this.celebratedPRMap = {}; // 避免同一組數重複彈跳 PR
     this.gateTickId = null;
     this.isPostponing = false;
+    this.expandedGoldenCues = {};
+    this.deadHangSnap = null;
+    this.restMetricOpen = false;
 
     this.store = new WorkoutStore(() => this.onStoreChanged());
     this.plugins = new PluginHost(this);
@@ -70,6 +76,11 @@ class CalisthenicsApp {
     );
 
     this.tempoPacer = new TempoPacerController((snap) => this.renderTempoPacerState(snap));
+
+    this.deadHangTimer = new DeadHangTimerController(
+      (snap) => this.onDeadHangTick(snap),
+      (doneSec, doneKey) => this.onDeadHangComplete(doneSec, doneKey)
+    );
 
     this.workoutTimer = new WorkoutDurationTracker((snap) => this.renderStopwatchChip(snap));
 
@@ -646,6 +657,21 @@ class CalisthenicsApp {
       `
       : '';
 
+    // 黃金口訣折疊提醒（單行精簡小字，點擊展開）
+    const isCueExpanded = Boolean(this.expandedGoldenCues[rowKey]);
+    const goldenCueHTML = exMeta.goldenCue
+      ? `
+        <button type="button" class="golden-cue-box ${isCueExpanded ? 'expanded' : ''}" data-action="toggle-golden-cue" data-row-key="${escapeHTML(rowKey)}">
+          <span class="golden-cue-label">💡 口訣</span>
+          <span class="golden-cue-text">${escapeHTML(exMeta.goldenCue)}</span>
+          <span class="golden-cue-chevron">${isCueExpanded ? '▴' : '▾'}</span>
+        </button>
+      `
+      : '';
+
+    // 引體向上專屬：Dead Hang 自然垂吊 20-30 秒收尾計時卡
+    const deadHangHTML = row.exercise === '正手引體向上' ? this.renderDeadHangCardHTML(rowKey, isHistoryLocked) : '';
+
     return `
       <article class="exercise-card ${cardStateClass}" data-card-row="${escapeHTML(rowKey)}">
         <div class="ex-accent-bar" style="background:${exMeta.color}"></div>
@@ -662,6 +688,7 @@ class CalisthenicsApp {
           </div>
         </div>
 
+        ${goldenCueHTML}
         <div class="ex-target-line">📋 ${escapeHTML(row.target)}</div>
         <div class="overload-hint-box">${escapeHTML(advice.headline)}</div>
         ${prevHTML}
@@ -692,6 +719,7 @@ class CalisthenicsApp {
         </div>
 
         ${eccentricHTML}
+        ${deadHangHTML}
 
         <div class="ex-card-footer">
           <div class="aux-set-btns">
@@ -776,6 +804,25 @@ class CalisthenicsApp {
         break;
       case 'go-sync':
         this.switchTab('program');
+        break;
+      case 'toggle-golden-cue':
+        this.expandedGoldenCues[rowKey] = !this.expandedGoldenCues[rowKey];
+        this.renderWorkoutTab();
+        break;
+      case 'deadhang-preset': {
+        const sec = Number(btn.dataset.sec) || 25;
+        this.store.saveMeta(rowKey, { deadHangPreset: sec });
+        break;
+      }
+      case 'deadhang-start': {
+        const meta = this.store.getMeta(rowKey);
+        const sec = Number(meta.deadHangPreset) || 25;
+        this.deadHangTimer.start(sec, rowKey);
+        this.showToast(`🧘 開始自然垂吊 ${sec} 秒`);
+        break;
+      }
+      case 'deadhang-stop':
+        this.deadHangTimer.stop(true);
         break;
       case 'toggle-warmup':
         this.warmupExpanded = !this.warmupExpanded;
@@ -1224,6 +1271,12 @@ class CalisthenicsApp {
         </div>
 
         ${
+          latestRow.exercise === '正手引體向上'
+            ? this.renderDeadHangCardHTML(rowKey, false, true)
+            : ''
+        }
+
+        ${
           targetLastIdx !== null
             ? `
               <div style="margin-bottom:14px">
@@ -1291,6 +1344,31 @@ class CalisthenicsApp {
       `;
 
       container.querySelector('#btnCloseFinish').addEventListener('click', () => this.closeFinishDrawer());
+
+      // 收尾抽屜內的 Dead Hang 自然垂吊控制事件
+      container.querySelectorAll('[data-drawer-dh-preset]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const sec = Number(b.dataset.drawerDhPreset) || 25;
+          this.store.saveMeta(rowKey, { deadHangPreset: sec });
+          renderDrawer();
+        });
+      });
+      const dhStartBtn = container.querySelector('#btnDrawerDhStart');
+      if (dhStartBtn) {
+        dhStartBtn.addEventListener('click', () => {
+          const sec = Number(this.store.getMeta(rowKey).deadHangPreset) || 25;
+          this.deadHangTimer.start(sec, rowKey);
+          this.showToast(`🧘 開始自然垂吊 ${sec} 秒`);
+          renderDrawer();
+        });
+      }
+      const dhStopBtn = container.querySelector('#btnDrawerDhStop');
+      if (dhStopBtn) {
+        dhStopBtn.addEventListener('click', () => {
+          this.deadHangTimer.stop(true);
+          renderDrawer();
+        });
+      }
 
       const rirRow = container.querySelector('#finishLastSetRir');
       if (rirRow && targetLastIdx !== null) {
@@ -1594,6 +1672,8 @@ class CalisthenicsApp {
      ========================================================================== */
   renderAnalyticsTab() {
     const analytics = computeAnalytics(this.store.rows);
+    const vTaper = computeVTaperRoadmap(this.store.rows);
+    const bodySummary = computeBodyMetricsSummary(this.store.getBodyMetrics(), new Date());
     const ringSVG = renderCompletionRingSVG(analytics);
     const chartRes = renderProgressionChartSVG(analytics, this.chartFilter, this.selectedChartPoint);
     const heatmapHTML = renderConsistencyHeatmapHTML(analytics.sessions, this.currentSessionIdx);
@@ -1647,6 +1727,56 @@ class CalisthenicsApp {
         </div>
       </div>
 
+      <!-- 倒三角背肌 3 階段路線 -->
+      <div class="section-card vtaper-card">
+        <h2 class="section-title">
+          <span>🔺 倒三角背肌 3 階段路線</span>
+          <span class="vtaper-stage-badge">${escapeHTML(vTaper.currentStageName)}</span>
+        </h2>
+        <div class="vtaper-kpi-row">
+          <div class="kpi-box">
+            <div class="kpi-label">單次最佳</div>
+            <div class="kpi-val" style="color:var(--volt-blue)">${vTaper.bestVolume} <small style="font-size:0.75rem;color:var(--text-muted)">下</small></div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">近 3 次平均</div>
+            <div class="kpi-val" style="color:var(--lime)">${vTaper.recent3Avg.toFixed(1)} <small style="font-size:0.75rem;color:var(--text-muted)">下</small></div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">穩定達標</div>
+            <div class="kpi-val" style="color:var(--accent-amber)">${vTaper.recent2Hits}/2 <small style="font-size:0.72rem;color:var(--text-muted)">次</small></div>
+          </div>
+        </div>
+        <div class="vtaper-bar-meta">
+          <span>下一里程碑：${escapeHTML(vTaper.nextMilestoneSpec)}</span>
+          <strong>${vTaper.progressPct}%</strong>
+        </div>
+        <div class="vtaper-progress-track">
+          <div class="vtaper-progress-fill" style="width:${vTaper.progressPct}%"></div>
+        </div>
+        ${
+          vTaper.unlockMessage
+            ? `<div class="vtaper-unlock-box">${escapeHTML(vTaper.unlockMessage)}</div>`
+            : `<div style="font-size:0.75rem;color:var(--text-muted);margin-top:8px">距離單次達標門檻還差 <strong style="color:var(--text-primary)">${vTaper.remainingReps}</strong> 下（近 2 次已完成皆達標即視為穩定晉級）。</div>`
+        }
+        <div class="vtaper-stage-list">
+          ${vTaper.stages
+            .map(
+              (st) => `
+            <div class="vtaper-stage-item ${st.mastered ? 'mastered' : st.stage === vTaper.currentStage ? 'active' : ''}">
+              <span class="vtaper-stage-dot">${st.mastered ? '✓' : st.stage}</span>
+              <div style="flex:1;min-width:0">
+                <div style="font-size:0.82rem;font-weight:800">${escapeHTML(st.name)}</div>
+                <div style="font-size:0.72rem;color:var(--text-muted)">${escapeHTML(st.spec)}</div>
+              </div>
+              <span class="vtaper-stage-state">${st.mastered ? '穩定達成' : st.stage === vTaper.currentStage ? `近2次 ${st.recent2Hits}/2` : '待解鎖'}</span>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+      </div>
+
       <!-- 互動式容量成長曲線圖 -->
       <div class="section-card">
         <h2 class="section-title">
@@ -1692,7 +1822,9 @@ class CalisthenicsApp {
                     ${escapeHTML(ex)}
                   </div>
                   <div style="font-size:0.75rem;color:var(--text-muted);margin-top:3px">
-                    單次平均 <strong>${st.avgReps.toFixed(1)}</strong> 下 ｜ 🏆 單組最高 <strong>${st.bestSet}</strong> 下・單次最高 <strong>${st.bestVolume}</strong> 下
+                    已完成平均 <strong>${st.avgReps.toFixed(1)}</strong> 下${
+                      st.skippedCount > 0 ? ` <span class="stat-skip-tag">已跳過 ${st.skippedCount} 次</span>` : ''
+                    } ｜ 🏆 單組最高 <strong>${st.bestSet}</strong> 下・單次最高 <strong>${st.bestVolume}</strong> 下
                   </div>
                 </div>
                 <div style="text-align:right">
@@ -1704,10 +1836,65 @@ class CalisthenicsApp {
           }).join('')}
         </div>
       </div>
+
+      <!-- 每週體重／腰圍紀錄與增肌趨勢 -->
+      <div class="section-card">
+        <h2 class="section-title">
+          <span>⚖️ 每週體重／腰圍紀錄</span>
+          <span style="font-size:0.73rem;color:var(--text-muted)">本機保存・獨立雲端備份</span>
+        </h2>
+        ${this.renderBodyMetricsSummaryHTML(bodySummary)}
+        <form id="formBodyMetric" class="metric-form-grid">
+          <input id="inputMetricDate" type="date" class="text-input metric-input" value="${getTodaySheetDateStr().replace(/\//g, '-')}" aria-label="紀錄日期" />
+          <input id="inputMetricWeight" type="number" step="0.1" min="25" max="250" inputmode="decimal" class="text-input metric-input" placeholder="體重 kg *" required />
+          <input id="inputMetricWaist" type="number" step="0.1" min="40" max="180" inputmode="decimal" class="text-input metric-input" placeholder="腰圍 cm (選填)" />
+          <button type="submit" class="sec-btn accent metric-save-btn">記錄</button>
+        </form>
+        ${
+          bodySummary.entries.length
+            ? `<div class="metric-list">
+                ${bodySummary.entries
+                  .slice(0, 8)
+                  .map(
+                    (e) => `
+                  <div class="metric-row">
+                    <span class="metric-date">${escapeHTML(e.date)}</span>
+                    <span class="metric-vals"><strong>${e.weightKg.toFixed(1)} kg</strong>${e.waistCm !== null ? `・腰圍 ${e.waistCm.toFixed(1)} cm` : ''}</span>
+                    <button type="button" class="metric-del-btn" data-del-metric="${escapeHTML(e.date)}" aria-label="刪除此筆">✕</button>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
+      </div>
     `;
 
-    document.getElementById('tab-analytics').innerHTML =
-      html + this.plugins.renderSlot('analytics-extra', { analytics });
+    const analyticsEl = document.getElementById('tab-analytics');
+    analyticsEl.innerHTML = html + this.plugins.renderSlot('analytics-extra', { analytics });
+
+    const metricForm = analyticsEl.querySelector('#formBodyMetric');
+    if (metricForm) {
+      metricForm.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        const dateVal = analyticsEl.querySelector('#inputMetricDate').value.replace(/-/g, '/');
+        const weightVal = analyticsEl.querySelector('#inputMetricWeight').value;
+        const waistVal = analyticsEl.querySelector('#inputMetricWaist').value;
+        try {
+          const saved = this.store.saveBodyMetric({ date: dateVal, weightKg: weightVal, waistCm: waistVal });
+          this.showToast(`已記錄 ${saved.date}：${saved.weightKg.toFixed(1)} kg${saved.waistCm ? `／腰圍 ${saved.waistCm.toFixed(1)} cm` : ''}`);
+        } catch (err) {
+          this.showToast(`⚠️ ${err.message}`);
+        }
+      });
+    }
+    analyticsEl.querySelectorAll('[data-del-metric]').forEach((delBtn) => {
+      delBtn.addEventListener('click', () => {
+        this.store.deleteBodyMetric(delBtn.dataset.delMetric);
+        this.showToast('已刪除該筆體態紀錄');
+      });
+    });
   }
 
   /* ==========================================================================
@@ -2130,13 +2317,51 @@ class CalisthenicsApp {
 
           <div class="gate-actions">
             <button type="button" id="btnGateContinue" class="gate-btn-ghost">繼續</button>
+            <button type="button" id="btnGateDirectEnter" class="gate-btn-text">直接進入</button>
           </div>
+
+          <details class="gate-metric-details" ${this.restMetricOpen ? 'open' : ''}>
+            <summary class="gate-metric-summary">⚖️ 記錄今日空腹體重／腰圍</summary>
+            <form id="formGateMetric" class="gate-metric-form">
+              <div class="gate-metric-inputs">
+                <input id="gateMetricWeight" type="number" step="0.1" min="25" max="250" inputmode="decimal" class="text-input metric-input" placeholder="空腹體重 kg" required />
+                <input id="gateMetricWaist" type="number" step="0.1" min="40" max="180" inputmode="decimal" class="text-input metric-input" placeholder="腰圍 cm (選填)" />
+              </div>
+              <button type="submit" class="sec-btn accent" style="width:100%;min-height:42px;margin-top:8px">儲存今日紀錄</button>
+            </form>
+          </details>
         </div>
       `;
 
       overlay.querySelector('#btnGateContinue').addEventListener('click', () => {
         this.openRestContinueConfirm();
       });
+      overlay.querySelector('#btnGateDirectEnter').addEventListener('click', () => {
+        this.setGateDecision('rest_entered');
+        this.closeLandingGate(true);
+        this.switchTab('workout');
+      });
+      const det = overlay.querySelector('.gate-metric-details');
+      if (det) {
+        det.addEventListener('toggle', () => {
+          this.restMetricOpen = det.open;
+        });
+      }
+      const gateMetricForm = overlay.querySelector('#formGateMetric');
+      if (gateMetricForm) {
+        gateMetricForm.addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const w = overlay.querySelector('#gateMetricWeight').value;
+          const waist = overlay.querySelector('#gateMetricWaist').value;
+          try {
+            const saved = this.store.saveBodyMetric({ date: getTodaySheetDateStr(), weightKg: w, waistCm: waist });
+            this.showToast(`✓ 已記錄今日體重 ${saved.weightKg.toFixed(1)} kg${saved.waistCm ? `／腰圍 ${saved.waistCm.toFixed(1)} cm` : ''}`);
+            gateMetricForm.reset();
+          } catch (err) {
+            this.showToast(`⚠️ ${err.message}`);
+          }
+        });
+      }
       return;
     }
 
@@ -2274,6 +2499,109 @@ class CalisthenicsApp {
     });
 
     backdrop.classList.remove('hidden');
+  }
+
+  renderDeadHangCardHTML(rowKey, isHistoryLocked = false, inDrawer = false) {
+    const meta = this.store.getMeta(rowKey);
+    const preset = Number(meta.deadHangPreset) || 25;
+    const isRunning = this.deadHangTimer.isRunning(rowKey);
+    const remSec = isRunning && this.deadHangSnap ? this.deadHangSnap.remainingSec : preset;
+    const completedSec = meta.deadHangSec ? Number(meta.deadHangSec) : null;
+    const presetAttr = inDrawer ? 'data-drawer-dh-preset' : 'data-action="deadhang-preset" data-row-key="' + escapeHTML(rowKey) + '" data-sec';
+
+    return `
+      <div class="deadhang-row ${completedSec ? 'done' : ''} ${isRunning ? 'running' : ''}" data-dh-row="${escapeHTML(rowKey)}">
+        <div class="deadhang-head">
+          <span class="deadhang-title">🧘 Dead Hang 自然垂吊 ${completedSec ? `<strong style="color:var(--lime)">✓ 已完成 ${completedSec}s</strong>` : ''}</span>
+          <div class="deadhang-presets">
+            ${[20, 25, 30]
+              .map(
+                (s) => `
+              <button type="button" class="dh-preset-btn ${preset === s ? 'active' : ''}"
+                ${inDrawer ? `data-drawer-dh-preset="${s}"` : `${presetAttr}="${s}"`}
+                ${isHistoryLocked || isRunning ? 'disabled' : ''}>${s}s</button>
+            `
+              )
+              .join('')}
+          </div>
+        </div>
+        <div class="deadhang-controls">
+          ${
+            isRunning
+              ? `<span class="dh-countdown-live">倒數 <strong data-dh-digits="${escapeHTML(rowKey)}">${remSec}</strong> 秒…</span>
+                 <button type="button" class="small-action-btn" ${inDrawer ? 'id="btnDrawerDhStop"' : `data-action="deadhang-stop" data-row-key="${escapeHTML(rowKey)}"`}>跳過／停止</button>`
+              : `<button type="button" class="dh-start-btn" ${inDrawer ? 'id="btnDrawerDhStart"' : `data-action="deadhang-start" data-row-key="${escapeHTML(rowKey)}"`} ${isHistoryLocked ? 'disabled' : ''}>
+                   ⏱ 自然垂吊 ${preset} 秒
+                 </button>`
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  onDeadHangTick(snap) {
+    this.deadHangSnap = snap && snap.active ? snap : null;
+    if (snap && snap.active) {
+      document.querySelectorAll(`[data-dh-digits="${CSS.escape(snap.rowKey)}"]`).forEach((el) => {
+        el.textContent = String(snap.remainingSec);
+      });
+    }
+    if (snap && !snap.active && !snap.justCompleted && this.activeTab === 'workout') {
+      this.renderWorkoutTab();
+    }
+  }
+
+  onDeadHangComplete(doneSec, doneKey) {
+    if (!doneKey) return;
+    const row = this.findRow(doneKey);
+    if (!row || isPastHistoricalRow(row)) return;
+    this.store.saveMeta(doneKey, { deadHangSec: doneSec });
+    const meta = this.store.getMeta(doneKey);
+    const prInfo = detectExercisePR(this.store.rows, row, row.sets);
+    const nextNote = meta.noteEditedManually
+      ? (row.note && row.note.includes('垂吊') ? row.note : `${row.note ? row.note + '｜' : ''}＋垂吊 ${doneSec}s`)
+      : this.store.composeSmartNote(row, prInfo);
+
+    // 僅附加備註，絕不動原本組數與總次數！
+    this.store.updateRow(doneKey, { note: nextNote });
+    this.showToast(`🧘 自然垂吊 ${doneSec} 秒完成！已附註至備註`);
+
+    const noteEl = document.getElementById('finishNoteInput');
+    if (noteEl && this.activeFinishRowKey === doneKey) {
+      noteEl.value = nextNote;
+    }
+    if (this.activeTab === 'workout') {
+      this.renderWorkoutTab();
+    }
+  }
+
+  renderBodyMetricsSummaryHTML(summary) {
+    if (!summary || !summary.count) {
+      return `<div class="metric-empty-tip">${escapeHTML(summary?.guidance || '尚無紀錄')}</div>`;
+    }
+    const wDeltaText =
+      summary.weightDelta !== null
+        ? `${summary.weightDelta > 0 ? '+' : ''}${summary.weightDelta.toFixed(2)} kg`
+        : '—';
+    const waistDeltaText =
+      summary.waistDelta !== null
+        ? `${summary.waistDelta > 0 ? '+' : ''}${summary.waistDelta.toFixed(1)} cm`
+        : '—';
+    return `
+      <div class="metric-summary-grid">
+        <div class="kpi-box">
+          <div class="kpi-label">${escapeHTML(summary.compareLabel)}</div>
+          <div class="kpi-val" style="font-size:1.25rem;color:var(--lime)">${wDeltaText}</div>
+          <div style="font-size:0.7rem;color:var(--text-muted)">均值 ${summary.thisWeekAvgWeight.toFixed(1)} kg</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">腰圍變化</div>
+          <div class="kpi-val" style="font-size:1.25rem;color:var(--volt-blue)">${waistDeltaText}</div>
+          <div style="font-size:0.7rem;color:var(--text-muted)">${summary.thisWeekAvgWaist !== null ? `均值 ${summary.thisWeekAvgWaist.toFixed(1)} cm` : '尚未填寫'}</div>
+        </div>
+      </div>
+      <div class="metric-guidance-box">${escapeHTML(summary.guidance)}</div>
+    `;
   }
 
   showToast(message, type = 'normal') {

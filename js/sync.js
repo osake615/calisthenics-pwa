@@ -18,7 +18,8 @@ const STORAGE_KEYS = {
   QUEUE: 'cali_pwa_v1_sync_queue',
   CONFIG: 'cali_pwa_v1_sync_config',
   OVERVIEW: 'cali_pwa_v1_overview_meta',
-  WARMUP: 'cali_pwa_v1_warmup_done'
+  WARMUP: 'cali_pwa_v1_warmup_done',
+  BODY_METRICS: 'cali_pwa_v1_body_metrics'
 };
 
 /**
@@ -58,6 +59,8 @@ export function createCleanRowMeta() {
     setRirs: [null, null, null, null, null],
     warmupSets: [],
     eccentricDone: false,
+    deadHangSec: null,
+    deadHangPreset: 25,
     variant: '',
     restSec: null,
     feelings: [],
@@ -84,6 +87,7 @@ export class WorkoutStore {
       subtitle: '漸進超負荷週期化課表｜每週 3 次｜動態追蹤與數據統計'
     });
     this.warmupState = this._loadJSON(STORAGE_KEYS.WARMUP, {});
+    this.bodyMetrics = this._loadJSON(STORAGE_KEYS.BODY_METRICS, []);
     this.isSyncing = false;
     this._syncDebounceTimer = null;
 
@@ -416,6 +420,10 @@ export class WorkoutStore {
       parts.push('最後補2下4秒慢放');
     }
 
+    if (meta.deadHangSec && Number(meta.deadHangSec) > 0) {
+      parts.push(`＋垂吊 ${Number(meta.deadHangSec)}s`);
+    }
+
     // 整理身體感受標籤（先經過互斥過濾）
     const cleanFeelingIds = sanitizeFeelings(meta.feelings || []);
     const chipLabels = cleanFeelingIds
@@ -640,13 +648,59 @@ export class WorkoutStore {
     return '\uFEFF' + lines.join('\n');
   }
 
+  getBodyMetrics() {
+    return Array.isArray(this.bodyMetrics) ? [...this.bodyMetrics] : [];
+  }
+
+  saveBodyMetric({ date, weightKg, waistCm = null }) {
+    const normDate = normalizeDateStr(date) || getTodaySheetDateStr();
+    const weight = Number(weightKg);
+    if (!Number.isFinite(weight) || weight <= 0) {
+      throw new Error('請輸入有效的空腹體重 (kg)');
+    }
+    const waistVal =
+      waistCm !== null && waistCm !== undefined && waistCm !== '' && Number.isFinite(Number(waistCm)) && Number(waistCm) > 0
+        ? Number(Number(waistCm).toFixed(1))
+        : null;
+
+    const list = Array.isArray(this.bodyMetrics) ? [...this.bodyMetrics] : [];
+    const idx = list.findIndex((x) => normalizeDateStr(x.date) === normDate);
+    const entry = { date: normDate, weightKg: Number(weight.toFixed(1)), waistCm: waistVal };
+    if (idx >= 0) list[idx] = entry;
+    else list.push(entry);
+
+    list.sort((a, b) => a.date.localeCompare(b.date));
+    this.bodyMetrics = list;
+    this._saveJSON(STORAGE_KEYS.BODY_METRICS, this.bodyMetrics);
+    this._notify();
+
+    // 選擇性非阻塞同步至 Google Sheet 獨立「體態紀錄」分頁（若未更新 Code.gs 也不報錯、不影響本機儲存）
+    if (this.isConfigured() && navigator.onLine) {
+      this._postToGAS({ action: 'syncBodyMetrics', metrics: this.bodyMetrics }).catch(() => {});
+    }
+    return entry;
+  }
+
+  deleteBodyMetric(date) {
+    const normDate = normalizeDateStr(date);
+    this.bodyMetrics = (Array.isArray(this.bodyMetrics) ? this.bodyMetrics : []).filter(
+      (x) => normalizeDateStr(x.date) !== normDate
+    );
+    this._saveJSON(STORAGE_KEYS.BODY_METRICS, this.bodyMetrics);
+    this._notify();
+    if (this.isConfigured() && navigator.onLine) {
+      this._postToGAS({ action: 'syncBodyMetrics', metrics: this.bodyMetrics }).catch(() => {});
+    }
+  }
+
   exportBackupJSON() {
     return JSON.stringify(
       {
         exportedAt: new Date().toISOString(),
         overview: this.overview,
         rows: this.rows,
-        rowMeta: this.rowMeta
+        rowMeta: this.rowMeta,
+        bodyMetrics: this.bodyMetrics
       },
       null,
       2
@@ -663,6 +717,10 @@ export class WorkoutStore {
     if (parsed.rowMeta && typeof parsed.rowMeta === 'object') {
       this.rowMeta = parsed.rowMeta;
       this._saveJSON(STORAGE_KEYS.META, this.rowMeta);
+    }
+    if (Array.isArray(parsed.bodyMetrics)) {
+      this.bodyMetrics = parsed.bodyMetrics;
+      this._saveJSON(STORAGE_KEYS.BODY_METRICS, this.bodyMetrics);
     }
     if (parsed.overview) {
       this.overview = parsed.overview;

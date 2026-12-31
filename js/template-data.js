@@ -20,6 +20,7 @@ export const EXERCISES_META = {
     defaultRest: 105,
     tempoMode: 'eccentric4s',
     tempoLabel: '4 秒慢放讀秒',
+    goldenCue: '握距略寬於肩｜底部放直 → 先沉肩遠離耳朵 → 手肘往腰側插、挺胸找槓｜雙腳併攏微往前收、不交叉',
     variants: ['標準正手', '補2下4秒慢放', '底部微停1秒', '+2kg背包', '彈力帶輔助'],
     cues: [
       '起拉前先「沉肩（肩胛骨下壓）」啟動背闊肌，避免只靠二頭肌硬拉。',
@@ -36,6 +37,7 @@ export const EXERCISES_META = {
     defaultRest: 90,
     tempoMode: '3-1-1',
     tempoLabel: '3-1-1 節奏器',
+    goldenCue: '前兩組穩配速、休滿 90 秒｜下放 3 秒吸氣、推起吐氣',
     variants: ['腳墊高20cm', '平地標準', '雙手墊書加大行程', '腳墊高+墊書', '+3kg背包', '+5kg背包'],
     cues: [
       '核心收緊、骨盆微後傾夾臀，從頭到腳跟呈一直線不塌腰。',
@@ -52,6 +54,7 @@ export const EXERCISES_META = {
     defaultRest: 90,
     tempoMode: '3-1-1',
     tempoLabel: '3-1-1 節奏器',
+    goldenCue: '全程 3-1-1 蹲至大腿平行｜第 5 週起可逐步加上負重背包（於備註記錄 kg）',
     variants: ['標準徒手', '底部停頓1秒', '底部停頓2秒', '1.5倍深蹲', '+3kg背包', '+5kg背包', '扶單槓單腿深蹲'],
     cues: [
       '雙腳與肩同寬或略寬，膝蓋全程朝腳尖方向推進，起身絕不內扣。',
@@ -68,6 +71,7 @@ export const EXERCISES_META = {
     defaultRest: 60,
     tempoMode: '3-1-1',
     tempoLabel: '3秒慢放節奏',
+    goldenCue: '次數先鎖 10–12 下，重質不重量｜骨盆主動上捲＋下放慢 2–3 秒｜抬腿吐氣、放下吸氣',
     variants: ['懸垂屈膝至水平', '骨盆主動上捲', '微屈腿舉腿', '直腿舉至水平+', '替代：地板反向捲腹'],
     cues: [
       '增肌關鍵在「骨盆主動後傾上捲（屁股往前上方捲）」，而非只抬大腿練到髖屈肌。',

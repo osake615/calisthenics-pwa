@@ -2586,3 +2586,369 @@ details > summary::-webkit-details-marker {
     font-size: 0.68rem;
   }
 }
+
+/* ==========================================================================
+   v2.4.0 新增：黃金口訣提示卡、Dead Hang 自然垂吊、倒三角路線、體重腰圍紀錄
+   ========================================================================== */
+.golden-cue-box {
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(56, 189, 248, 0.07);
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: left;
+  color: var(--text-secondary);
+}
+
+.golden-cue-label {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: var(--volt-blue);
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.45;
+}
+
+.golden-cue-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.74rem;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.golden-cue-box.expanded .golden-cue-text {
+  white-space: normal;
+  overflow: visible;
+}
+
+.golden-cue-chevron {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+/* Dead Hang 自然垂吊計時列 */
+.deadhang-row {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(163, 230, 53, 0.06);
+  border: 1px dashed rgba(163, 230, 53, 0.34);
+}
+
+.deadhang-row.done {
+  border-style: solid;
+  border-color: rgba(163, 230, 53, 0.42);
+}
+
+.deadhang-row.running {
+  background: rgba(56, 189, 248, 0.12);
+  border-style: solid;
+  border-color: rgba(56, 189, 248, 0.5);
+}
+
+.deadhang-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.deadhang-title {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--text-secondary);
+}
+
+.deadhang-presets {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.dh-preset-btn {
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dh-preset-btn.active {
+  background: var(--lime);
+  color: #0b0d10;
+}
+
+.deadhang-controls {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dh-start-btn {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: rgba(163, 230, 53, 0.15);
+  border: 1px solid rgba(163, 230, 53, 0.4);
+  color: var(--lime);
+  font-size: 0.8rem;
+  font-weight: 800;
+}
+
+.dh-countdown-live {
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: var(--volt-blue);
+  font-variant-numeric: tabular-nums;
+}
+
+.dh-countdown-live strong {
+  font-size: 1.25rem;
+  color: var(--text-primary);
+}
+
+/* 倒三角背肌 3 階段路線卡 */
+.vtaper-stage-badge {
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--volt-blue);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.vtaper-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.vtaper-bar-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vtaper-progress-track {
+  height: 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.vtaper-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--volt-blue), var(--lime));
+  transition: width 0.5s var(--ease-out);
+}
+
+.vtaper-unlock-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(163, 230, 53, 0.12);
+  border: 1px solid rgba(163, 230, 53, 0.38);
+  color: var(--lime);
+  font-size: 0.8rem;
+  font-weight: 800;
+}
+
+.vtaper-stage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.vtaper-stage-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+}
+
+.vtaper-stage-item.active {
+  border-color: rgba(56, 189, 248, 0.42);
+  background: rgba(56, 189, 248, 0.07);
+}
+
+.vtaper-stage-item.mastered {
+  border-color: rgba(163, 230, 53, 0.38);
+  background: rgba(163, 230, 53, 0.07);
+}
+
+.vtaper-stage-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.76rem;
+  font-weight: 900;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.vtaper-stage-item.mastered .vtaper-stage-dot {
+  background: var(--lime);
+  color: #0b0d10;
+}
+
+.vtaper-stage-item.active .vtaper-stage-dot {
+  background: var(--volt-blue);
+  color: #0b0d10;
+}
+
+.vtaper-stage-state {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.stat-skip-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(251, 191, 36, 0.14);
+  color: var(--accent-amber);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+/* 體重／腰圍紀錄表單與趨勢 */
+.metric-summary-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.metric-guidance-box,
+.metric-empty-tip {
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  margin-bottom: 12px;
+  line-height: 1.45;
+}
+
+.metric-form-grid {
+  display: grid;
+  grid-template-columns: 1.15fr 0.85fr 0.9fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.metric-input {
+  min-height: 44px;
+  padding: 8px 10px;
+  font-size: 14px !important;
+}
+
+.metric-save-btn {
+  min-height: 44px;
+  padding: 0 14px;
+  margin-top: 0;
+  white-space: nowrap;
+}
+
+.metric-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.metric-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.metric-date {
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.metric-vals {
+  flex: 1;
+  text-align: right;
+  color: var(--text-secondary);
+}
+
+.metric-del-btn {
+  padding: 2px 7px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+/* 休息日啟動頁底部極簡體態速記卡 */
+.gate-metric-details {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  text-align: left;
+}
+
+.gate-metric-summary {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-align: center;
+}
+
+.gate-metric-form {
+  margin-top: 10px;
+}
+
+.gate-metric-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+@media (max-width: 480px) {
+  .metric-form-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+  .metric-save-btn {
+    grid-column: span 2;
+  }
+}
